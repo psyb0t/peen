@@ -1,7 +1,6 @@
 package commander
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -95,7 +94,7 @@ func (p *process) readStdout(stdout io.ReadCloser) {
 		close(p.internalStdout)
 	}()
 
-	scanner := bufio.NewScanner(stdout)
+	scanner := newLineScanner(stdout)
 	lineCount := 0
 
 	for scanner.Scan() {
@@ -133,7 +132,7 @@ func (p *process) readStderr(stderr io.ReadCloser) {
 		close(p.internalStderr) // Close internal channel when done
 	}()
 
-	scanner := bufio.NewScanner(stderr)
+	scanner := newLineScanner(stderr)
 	lineCount := 0
 
 	for scanner.Scan() {
@@ -147,10 +146,7 @@ func (p *process) readStderr(stderr io.ReadCloser) {
 
 			return
 		case p.internalStderr <- line:
-			// Add to buffer for error reporting
-			p.stderrMu.Lock()
-			p.stderrBuffer = append(p.stderrBuffer, line)
-			p.stderrMu.Unlock()
+			p.appendStderr(line)
 
 			slog.Debug("stderr line", "lineNum", lineCount, "line", line)
 		}

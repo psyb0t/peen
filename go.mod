@@ -1,6 +1,6 @@
 module github.com/psyb0t/peen
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/getkin/kin-openapi v0.149.0
@@ -15,7 +15,7 @@ require (
 	github.com/prometheus/client_model v0.2.0
 	github.com/prometheus/common v0.32.1
 	github.com/psyb0t/aichteeteapee v1.18.0
-	github.com/psyb0t/commander v0.6.0
+	github.com/psyb0t/commander v0.7.0
 	github.com/psyb0t/common-go v0.10.0
 	github.com/psyb0t/ctxerrors v0.9.2
 	github.com/psyb0t/ctxscope v1.0.3

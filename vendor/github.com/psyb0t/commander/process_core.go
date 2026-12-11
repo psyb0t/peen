@@ -54,6 +54,7 @@ type process struct {
 	cmdWaitResult  error
 	waitCh         chan struct{}
 	stderrBuffer   []string
+	stderrBytes    int
 	stderrMu       sync.Mutex
 	outputReaders  []*os.File
 	// outputDone closes once the readers and the forwarder have drained
@@ -133,7 +134,10 @@ func (p *process) handleWaitError(err error) error {
 		stderrContent := strings.Join(p.stderrBuffer, "\n")
 		p.stderrMu.Unlock()
 
-		return ctxerrors.Wrap(commonerrors.ErrFailed,
+		// The text is unchanged from earlier versions, so a caller that read
+		// the exit code from it keeps working. ExitError gives it as a value.
+		return ctxerrors.Wrap(
+			&ExitError{Code: exitError.ExitCode(), Stderr: stderrContent},
 			fmt.Sprintf(
 				"(exit %d): %s",
 				exitError.ExitCode(),

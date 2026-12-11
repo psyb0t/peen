@@ -19,7 +19,7 @@ For Docker, `.env` is input for `docker run --env-file`. Do not source it from B
 | `LOG_FORMAT` | `text` | `text` or `json`. `.env.example` sets `json`. |
 | `LOG_ADD_SOURCE` | `false` | `true` adds the source file and line to each record. |
 
-`RUNNER_SHUTDOWNTIMEOUT` is how long the process may take to shut down after a stop signal before it exits anyway. Peen sets it to `35s` when you leave it unset: 5 seconds for in-flight requests to finish, 20 seconds for the slowest session worker to stop, since workers stop together, and 10 seconds to close the database. A shorter value can end the process while workers still run. Set a Go duration such as `60s` to change it.
+`RUNNER_SHUTDOWNTIMEOUT` is how long the process may take to shut down after a stop signal before it exits anyway. Peen sets it to `35s` when you leave it unset: 5 seconds for in-flight requests to finish, 20 seconds for the slowest session worker to stop, since workers stop together, and 10 seconds to close the database. A shorter value can end the process while workers still run. Set a Go duration such as `60s` to change it. Peen refuses to start with a zero or negative value.
 
 ## Start here
 

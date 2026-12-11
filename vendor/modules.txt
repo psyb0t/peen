@@ -1073,7 +1073,7 @@ github.com/psyb0t/aichteeteapee/serbewr/dabluvee-es/internal/handshake
 github.com/psyb0t/aichteeteapee/serbewr/dabluvee-es/wshub
 github.com/psyb0t/aichteeteapee/serbewr/em-see-pee
 github.com/psyb0t/aichteeteapee/serbewr/middleware
-# github.com/psyb0t/commander v0.6.0
+# github.com/psyb0t/commander v0.7.0
 ## explicit; go 1.26.9
 github.com/psyb0t/commander
 # github.com/psyb0t/common-go v0.10.0

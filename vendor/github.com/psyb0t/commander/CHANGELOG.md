@@ -2,6 +2,16 @@
 
 All notable changes per release. Versions follow [semver](https://semver.org).
 
+## v0.7.0 (2026-12-11)
+
+Keeps streaming past a long line, bounds the stderr a process keeps, and adds `ExitError`.
+
+- A line longer than 64 KiB ended the stream, so that line and everything after it on the same stream were lost, and a command that kept writing could get `EPIPE`. Such a line now arrives in pieces of at most 64 KiB, cut on a UTF-8 character boundary.
+- Every stderr line stayed in memory until the process exited, so a long-running process that logs to stderr grew without limit. Only the last 64 KiB is kept for the error `Wait` returns.
+- Added `ExitError`. `Wait` returns it, wrapped, for a non-zero exit, with the exit code and the end of stderr. The error text and `errors.Is(err, ErrFailed)` are unchanged.
+- The scheduled issue-pull workflow runs at hours of its own instead of the same four hours of the day as other repositories.
+- Moved the contributor rules from `AGENTS.md` to `.agents/rules/`, and added the `CLAUDE.md` and `.claude` links so Claude Code reads the same instructions.
+
 ## v0.6.0 (2026-10-10)
 
 Fixes output lost from fast commands and adds `WithStream`.

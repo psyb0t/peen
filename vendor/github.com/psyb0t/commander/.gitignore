@@ -2,9 +2,10 @@
 coverage.*
 coverage-percent.txt
 sec.sarif
-CLAUDE.md
+*.local.json
 .test
 git-update.sh
+git-update.sh.debot
 .research_files
 .testing/
 .agent_notes/

@@ -15,14 +15,10 @@ Docker and Make are the only host requirements. Every Go command runs in the `Do
 
 Run `make lint` and `make test-coverage` before sending a change. Lint must report zero issues.
 
-## Code
+## Agent setup
 
-- `commander.go` holds the `Commander` interface and `New`. `mock_commander.go` is a hand-written mock, not generated, so there is no `make generate`.
-- Tests live beside the code in the same package. `commander_integration_test.go` runs real processes and needs `ps` from procps, which the dev image provides.
-- `.fixtures/` is tracked test data. Leave it in place.
-- Wrap errors with `ctxerrors` and keep sentinels in `errors.go`.
+`CLAUDE.md` is a committed symlink to `AGENTS.md`, and `.claude` is a committed symlink to `.agents`, so Claude Code reads the same instructions and rules as Codex. Edit `AGENTS.md` and `.agents/` files directly.
 
-## Docs and releases
+## Rules
 
-- Update `README.md` and `CHANGELOG.md` in the same change as any behavior or API change.
-- The maintainer cuts releases. A pushed tag runs the pipeline and publishes the release notes. Do not tag or publish.
+Rules for every change live in `.agents/rules/`, one file per topic: `code.md` for the package layout, tests and errors, and `docs-and-releases.md` for the README, the CHANGELOG and releases. Read the ones that match what you are touching before editing.

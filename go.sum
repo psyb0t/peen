@@ -733,8 +733,8 @@ github.com/prometheus/procfs v0.7.3 h1:4jVXhlkAyzOScmCkXBTOLRLTz8EeU+eyjrwB/EPq0
 github.com/prometheus/procfs v0.7.3/go.mod h1:cz+aTbrPOrUb4q7XlbU9ygM+/jj0fzG6c1xBZuNvfVA=
 github.com/psyb0t/aichteeteapee v1.18.0 h1:o4TpAb6m0vg8jHBzSKRoz8qYK8CxgcWgsASF+1hHK0w=
 github.com/psyb0t/aichteeteapee v1.18.0/go.mod h1:Uga0LYtdNoHGBbKKAQTmUL5FoLQbJByD5S9WH0EgUbs=
-github.com/psyb0t/commander v0.6.0 h1:NXPybz3XSUYqz5batsl0mXw0DDhMAxzoT4UHE3aUA/Q=
-github.com/psyb0t/commander v0.6.0/go.mod h1:KKukwIRkpHPrAZ1N4w6AI9v7tlV9/R/HKJKUMFjaMG0=
+github.com/psyb0t/commander v0.7.0 h1:dDdu69srxZuiw1Hk3KOYEch0IDMl5iaxPv6v39VRcdc=
+github.com/psyb0t/commander v0.7.0/go.mod h1:KKukwIRkpHPrAZ1N4w6AI9v7tlV9/R/HKJKUMFjaMG0=
 github.com/psyb0t/common-go v0.10.0 h1:7jFqXlyxIQx71ni0lE4g7VKvYlRt+jo2p8XIKQLUN1Y=
 github.com/psyb0t/common-go v0.10.0/go.mod h1:ZvvtpaTwQqL6oM8U8QFoRbZVdvLiIvHSTxDpppj8edk=
 github.com/psyb0t/ctxerrors v0.9.2 h1:HDchf05yZIDpAgZWzjeC48eJ6DWc7Vkzj2uuhcyIanM=

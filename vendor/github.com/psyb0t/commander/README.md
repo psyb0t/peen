@@ -180,6 +180,17 @@ returns after the output is fully delivered, but waits at most
 2 seconds for it. A grandchild that inherited the pipes and
 outlives the process can otherwise hold them open forever.
 
+A line longer than 64 KiB arrives as several pieces of at most 64 KiB, each cut on a UTF-8 character boundary, so minified JavaScript or a one-line JSON document never stops the stream.
+
+When the process exits with a non-zero status, `Wait` returns an error whose text is `(exit N): <stderr>`, with the last 64 KiB of stderr. Read the code as a value with `errors.As`:
+
+```go
+var exitErr *commander.ExitError
+if errors.As(err, &exitErr) {
+    fmt.Println(exitErr.Code, exitErr.Stderr)
+}
+```
+
 ## Process Control
 
 ### Graceful Stop

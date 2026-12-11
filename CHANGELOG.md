@@ -2,7 +2,7 @@
 
 All notable Peen changes per release. Versions follow [semver](https://semver.org). Peen release history starts at v0.1.0. Entries below that document the Servicepack baseline Peen was created from.
 
-## v0.55.0 (2026-12-10)
+## v0.55.0 (2026-12-11)
 
 Fixes a batch of defects found in a review of every package: a worker socket that could be made to buffer without limit, Docker workers that could never be replaced after one failed stop, turns that ran without their deadline or stayed running after a failure, jobs that outlived their worker, and shutdown closing the database while requests still drained. Before upgrading, move any workspace that sits inside `PEEN_CONFIG_DIR`, and set `PEEN_WORKER_SOCKET_DIR` to an absolute path outside it, because Peen now refuses both.
 
@@ -10,6 +10,9 @@ Fixes a batch of defects found in a review of every package: a worker socket tha
 - Breaking: refuses to start with a relative `PEEN_WORKER_SOCKET_DIR`, one inside `PEEN_CONFIG_DIR`, or a `PEEN_LEARNED_DIR` that reaches the configuration, state or socket directory through a symlink. Set them to absolute paths outside the configuration directory.
 - Breaking: limits a session to 64 unfinished WebSocket `message.send` frames. A frame past the limit answers `USER_MESSAGE_QUEUE_FULL`, so a client sending faster than the session admits cannot make the controller hold requests without limit. A client that sends in bursts should wait for answers before sending more.
 - Breaking: stops marking the user message `incomplete` when a turn ends by Stop, its deadline or recovery. Only what the turn produced is flagged, as when a turn fails normally.
+- Updates Go to 1.26.12 in the images and `go.mod`, which fixes the reachable standard library vulnerabilities GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `mime/multipart`.
+- Updates the Servicepack framework files to v1.12.0. Shutdown now stops services in reverse start order, so the database closes only after the API, cron and Telegram services have finished, and the process exits with an error when a service fails during shutdown. A zero or negative `RUNNER_SHUTDOWNTIMEOUT` is refused at start, and `peen --help` no longer lists the services' empty subcommands.
+- Updates commander to v0.7.0, so a hook command or `runCommand` job that prints a line longer than 64 KiB keeps streaming, and a long-running command's stderr no longer grows in memory without limit.
 - Fixes the controller holding without limit whatever a process on a session's worker socket sent before a newline, also before the worker proved who it was. A frame larger than 32 MiB now ends the connection, and a frame of exactly 32 MiB, which a sender could already send, is now accepted.
 - Fixes connections to a session's worker socket that never registered. Each one now has 30 seconds to say hello, and at most 4 may wait at once.
 - Fixes a context or prompt snapshot stored under a hash that is not the hash of its content. The store now refuses it, so one worker cannot fix another session's stored prompt or context in advance. The context snapshot hash now covers the stored manifest and content, so a turn's context hash differs from the one an earlier version recorded for the same files.
