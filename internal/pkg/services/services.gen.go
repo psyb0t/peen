@@ -13,19 +13,19 @@ import (
 func Init() {
 	sm := servicemanager.GetInstance()
 
-	sm.Register(controlapi.ServiceName, func() (servicemanager.Service, error) {
+	sm.RegisterWithoutCommands(controlapi.ServiceName, func() (servicemanager.Service, error) {
 		return controlapi.New()
 	})
 
-	sm.Register(controlcore.ServiceName, func() (servicemanager.Service, error) {
+	sm.RegisterWithoutCommands(controlcore.ServiceName, func() (servicemanager.Service, error) {
 		return controlcore.New()
 	})
 
-	sm.Register(controlcron.ServiceName, func() (servicemanager.Service, error) {
+	sm.RegisterWithoutCommands(controlcron.ServiceName, func() (servicemanager.Service, error) {
 		return controlcron.New()
 	})
 
-	sm.Register(controltelegram.ServiceName, func() (servicemanager.Service, error) {
+	sm.RegisterWithoutCommands(controltelegram.ServiceName, func() (servicemanager.Service, error) {
 		return controltelegram.New()
 	})
 
