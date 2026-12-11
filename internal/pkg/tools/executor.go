@@ -228,6 +228,12 @@ func (e *Executor) requireObserved(path string) error {
 }
 
 func (e *Executor) requireObservedContent(path string, content []byte) error {
+	return e.requireObservedHash(path, hashBytes(content))
+}
+
+// requireObservedHash checks the path was read and that the hash of what it
+// holds now matches the hash recorded when it was read.
+func (e *Executor) requireObservedHash(path, currentHash string) error {
 	key := e.observationKey(path)
 
 	e.observedMutex.RLock()
@@ -248,7 +254,7 @@ func (e *Executor) requireObservedContent(path string, content []byte) error {
 		)
 	}
 
-	if seen.hash != hashBytes(content) {
+	if seen.hash != currentHash {
 		return ctxerrors.Wrap(ErrStaleHash, path)
 	}
 

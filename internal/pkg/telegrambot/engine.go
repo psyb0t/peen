@@ -5,7 +5,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/psyb0t/ctxerrors"
@@ -58,10 +57,6 @@ func defaultLimits(options Options) Options {
 		options.MaxImageBytes = defaultImageBytes
 	}
 
-	if options.MaxImages <= 0 {
-		options.MaxImages = defaultImages
-	}
-
 	return options
 }
 
@@ -84,6 +79,10 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	offset, err := e.skipQueuedUpdates(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+
 		return err
 	}
 
@@ -100,7 +99,7 @@ func (e *Engine) Run(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(retryDelay):
+			case <-time.After(pollRetryDelay(err)):
 			}
 
 			continue
@@ -112,10 +111,45 @@ func (e *Engine) Run(ctx context.Context) error {
 	return nil
 }
 
+// pollRetryDelay is how long to wait after a failed request: the delay
+// Telegram asked for when it rate limited the bot, capped at maxRetryDelay,
+// and never less than retryDelay.
+func pollRetryDelay(err error) time.Duration {
+	return min(max(telegram.RetryAfter(err), retryDelay), maxRetryDelay)
+}
+
+// skipQueuedUpdates discards what Telegram queued while the bot was down. A
+// failed request is retried after retryDelay, as a failed poll is, so a
+// short outage at startup does not end the bot.
 func (e *Engine) skipQueuedUpdates(ctx context.Context) (int64, error) {
-	updates, err := e.options.Client.GetUpdates(ctx, -1, 0)
-	if err != nil {
-		return 0, ctxerrors.Wrap(err, "discard queued Telegram updates")
+	var (
+		updates []telegram.Update
+		err     error
+	)
+
+	for {
+		updates, err = e.options.Client.GetUpdates(ctx, -1, 0)
+		if err == nil {
+			break
+		}
+
+		if ctx.Err() != nil {
+			return 0, ctxerrors.Wrap(ctx.Err(),
+				"discard queued Telegram updates")
+		}
+
+		ctxscope.GetLogger(ctx).Warn(
+			"discarding queued Telegram updates failed",
+			"reason", "startupPollFailed",
+			"err", err,
+		)
+
+		select {
+		case <-ctx.Done():
+			return 0, ctxerrors.Wrap(ctx.Err(),
+				"discard queued Telegram updates")
+		case <-time.After(pollRetryDelay(err)):
+		}
 	}
 
 	var offset int64
@@ -174,7 +208,7 @@ func (e *Engine) Handle(ctx context.Context, update telegram.Update) error {
 			"Telegram message is too large")
 	}
 
-	command, _, _ := strings.Cut(strings.TrimSpace(message.Text), " ")
+	command, _ := splitCommand(message.Text)
 
 	e.mutex.Lock()
 	if e.closed || ctx.Err() != nil {

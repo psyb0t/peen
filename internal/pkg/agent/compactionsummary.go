@@ -57,8 +57,14 @@ func stripSummaryHeading(summary string) string {
 
 func isSummaryHeading(line string) bool {
 	line = strings.TrimSpace(line)
+
 	if strings.HasPrefix(line, summaryHeadingMarker) {
-		return true
+		// A markdown title says "summary"; any other line that starts with
+		// the marker, such as a section heading, is content.
+		title := strings.TrimSpace(strings.TrimLeft(line,
+			summaryHeadingMarker))
+
+		return strings.HasPrefix(strings.ToLower(title), summaryHeadingWord)
 	}
 
 	lower := strings.ToLower(line)

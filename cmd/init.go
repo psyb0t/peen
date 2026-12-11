@@ -1,6 +1,42 @@
 package main
 
-import "os"
+import (
+	"os"
+	"time"
+
+	"github.com/psyb0t/peen/internal/pkg/control"
+	"github.com/psyb0t/peen/internal/pkg/worker/supervisor"
+)
+
+// runnerShutdownTimeoutEnv is the Servicepack runner's setting for how long
+// shutdown may take before the process exits anyway.
+const runnerShutdownTimeoutEnv = "RUNNER_SHUTDOWNTIMEOUT"
+
+// commandArgumentIndex is where the command name sits in os.Args.
+const commandArgumentIndex = 1
+
+// controllerShutdownTimeout is the runner deadline Peen uses when the
+// operator sets none. The runner's own default of 10 seconds is shorter than
+// one worker's graceful stop, so shutdown could exit with workers still
+// running and SQLite still open. Workers stop concurrently, so the deadline
+// covers the dependent drain, the slowest single worker stop, and time to
+// close the database.
+const controllerShutdownTimeout = control.DependentDrainTimeout +
+	supervisor.DefaultStopTimeout + 10*time.Second
+
+// applyRunnerShutdownDefault sets the runner's shutdown deadline to
+// controllerShutdownTimeout unless the operator set the variable, even to an
+// empty value.
+func applyRunnerShutdownDefault() {
+	if _, set := os.LookupEnv(runnerShutdownTimeoutEnv); set {
+		return
+	}
+
+	// Setenv fails only for a key with "=" or a NUL byte, which this
+	// constant does not have.
+	_ = os.Setenv(runnerShutdownTimeoutEnv,
+		controllerShutdownTimeout.String())
+}
 
 // This file is project-owned. Servicepack never replaces it.
 // Use this init() to set up custom slog handlers, global config,
@@ -34,11 +70,26 @@ func init() {
 		appName = productName
 	}
 
-	// exec writes frames to stdout, and main registers services, which logs,
-	// before the exec command runs. Moving logs to stderr here keeps every
-	// record after this point out of the frame stream. A bad log setting is
-	// ignored here because runExec reads the same settings and reports it.
-	if len(os.Args) > 1 && os.Args[1] == execCommandName {
+	applyRunnerShutdownDefault()
+
+	// exec and system write frames to stdout, and main registers services,
+	// which logs, before either command runs. Moving logs to stderr here
+	// keeps every record after this point out of the frame stream. A bad log
+	// setting is ignored here because each command reads the same settings
+	// and reports it.
+	if routesLogsToStderrEarly(os.Args) {
 		_ = routeLogsToStderr()
 	}
+}
+
+// routesLogsToStderrEarly reports whether the command in args writes its turn
+// to stdout, so its log records must leave stdout before services register.
+func routesLogsToStderrEarly(args []string) bool {
+	if len(args) <= commandArgumentIndex {
+		return false
+	}
+
+	command := args[commandArgumentIndex]
+
+	return command == execCommandName || command == systemCommandName
 }

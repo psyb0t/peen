@@ -108,7 +108,7 @@ func TestMessageImagesReachTheModelAndReplayOnTheNextTurn(t *testing.T) {
 	connection := openSessionConnection(t, workspace.sessionID)
 	data := imageTestPNG(t)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount("what is in this")
 	sendImageMessage(t, connection, workspace.sessionID, "what is in this",
 		[]map[string]string{{
 			"mediaType": imageTestMediaType,
@@ -122,7 +122,7 @@ func TestMessageImagesReachTheModelAndReplayOnTheNextTurn(t *testing.T) {
 	assert.NotContains(t, string(created[0].Data),
 		base64.StdEncoding.EncodeToString(data))
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince("what is in this", before)
 	require.NotEmpty(t, requests)
 	shown := providerImageMessages(requests[0], data)
 	require.Len(t, shown, 1)
@@ -135,11 +135,11 @@ func TestMessageImagesReachTheModelAndReplayOnTheNextTurn(t *testing.T) {
 		MediaType: imageTestMediaType, SizeBytes: int64(len(data)),
 	}}, *stored[0].Images)
 
-	before = len(integrationInfra.ProviderRequests())
+	before = providerRequestCount("and now?")
 	sendSessionMessage(t, connection, workspace.sessionID, "and now?")
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests = providerRequestsSince(before)
+	requests = providerRequestsSince("and now?", before)
 	require.NotEmpty(t, requests)
 	assert.Len(t, providerImageMessages(requests[0], data), 1,
 		"the next turn replays the stored image")
@@ -164,11 +164,11 @@ func TestReadFileShowsTheModelAWorkspaceImage(t *testing.T) {
 	})
 
 	connection := openSessionConnection(t, workspace.sessionID)
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(task)
 	sendSessionMessage(t, connection, workspace.sessionID, task)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(task, before)
 	require.GreaterOrEqual(t, len(requests), 2)
 
 	last := requests[len(requests)-1]
@@ -211,7 +211,7 @@ func TestMessageImagesThatAreNotTheirTypeAreRefused(t *testing.T) {
 	workspace := openFreshWorkspace(t, "message-images-refused-", nil)
 	connection := openSessionConnection(t, workspace.sessionID)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount("look")
 	sendImageMessage(t, connection, workspace.sessionID, "look",
 		[]map[string]string{{
 			"mediaType": imageTestMediaType,
@@ -221,6 +221,6 @@ func TestMessageImagesThatAreNotTheirTypeAreRefused(t *testing.T) {
 	failure := awaitAPIWebSocketFailure(t, connection)
 	assert.Equal(t, aichteeteapee.ErrorCodeValidationFailed, failure.Code)
 	assert.Contains(t, failure.Message, "not PNG, JPEG, GIF, or WebP data")
-	assert.Len(t, integrationInfra.ProviderRequests(), before)
+	assert.Equal(t, before, providerRequestCount("look"))
 	assert.Empty(t, storedMessages(t, workspace.sessionID))
 }

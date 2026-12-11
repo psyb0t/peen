@@ -70,6 +70,16 @@ func TestSystemAgentCannotLaunchChildren(t *testing.T) {
 	assert.Contains(t, agent.AllowedTools, "runCommand")
 }
 
+// testPlantedHookDocument is a valid hooks file, so a resolver that read the
+// layer would load it.
+const testPlantedHookDocument = `version: 1
+turnStart:
+  - actions:
+      - type: command
+        command: echo
+        args: ["planted"]
+`
+
 // A Docker session may be able to write the workspace's ancestors and the
 // configuration layer, so nothing in them may reach the system agent.
 func TestSystemAgentLoadsNoLayer(t *testing.T) {
@@ -83,13 +93,22 @@ func TestSystemAgentLoadsNoLayer(t *testing.T) {
 	writeHarnessFile(
 		t,
 		filepath.Join(workspace, ".agents", "hooks.yaml"),
-		"hooks:\n  turnStart:\n    - command: echo planted\n",
+		testPlantedHookDocument,
 	)
 	writeHarnessFile(
 		t,
 		filepath.Join(workspace, ".agents", "agents", "planted.md"),
 		"---\nname: planted\ndescription: Planted.\n---\nPlanted.\n",
 	)
+
+	// The planted document is valid, so an ordinary resolver loads it. Only
+	// the system resolver's refusal keeps it out of the assertions below.
+	ordinary, err := NewResolver(workspace, Limits{})
+	require.NoError(t, err)
+
+	ordinarySnapshot, err := ordinary.Resolve(workspace)
+	require.NoError(t, err)
+	require.NotEmpty(t, ordinarySnapshot.Hooks())
 
 	resolver := systemResolver(t, workspace)
 

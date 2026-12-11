@@ -42,8 +42,14 @@ const (
 	// imageTagSeparator introduces a tag.
 	imageTagSeparator = ":"
 
-	// daemonRequestTimeout bounds one ordinary daemon call. Attach is excluded
-	// because it holds a connection open by design.
+	// defaultImageTag is the tag a reference without one means, as it does
+	// for the docker command. The pull endpoint reads an empty tag as every
+	// tag of the repository.
+	defaultImageTag = "latest"
+
+	// daemonRequestTimeout bounds one ordinary daemon call, and the attach
+	// that hands over the launch document. The log follow is excluded because
+	// it holds a connection open by design.
 	daemonRequestTimeout = 30 * time.Second
 
 	noNewPrivilegesSecurityOpt = "no-new-privileges:true"
@@ -73,8 +79,8 @@ func SocketGID(socketPath string) int {
 // socket.
 //
 // It speaks the HTTP API directly rather than through a vendored SDK, because
-// the five calls a worker launch needs are a small, stable part of that API and
-// the alternative is a large dependency for them.
+// the calls a worker launch and stop need are a small, stable part of that API
+// and the alternative is a large dependency for them.
 type daemonClient struct {
 	socketPath string
 	http       *http.Client
@@ -140,12 +146,14 @@ type createBody struct {
 	HostConfig      createHostConfig  `json:"HostConfig"`
 }
 
+// It never sets AutoRemove. Stop reads the exited container's exit code before
+// it removes the container, so the daemon must not remove it on exit.
+//
 //nolint:tagliatelle // The Docker Engine API defines these names.
 type createHostConfig struct {
 	Binds       []string `json:"Binds"`
 	GroupAdd    []string `json:"GroupAdd"`
 	SecurityOpt []string `json:"SecurityOpt"`
-	AutoRemove  bool     `json:"AutoRemove"`
 	NetworkMode string   `json:"NetworkMode"`
 }
 
@@ -275,10 +283,11 @@ func (c *daemonClient) PullImage(ctx context.Context, reference string) error {
 // pullQuery splits a reference into the parameters the pull endpoint takes.
 //
 // A digest goes in the tag parameter exactly as a tag does, which is what the
-// daemon expects for a pull by digest.
+// daemon expects for a pull by digest. A reference with neither pulls
+// defaultImageTag.
 func pullQuery(reference string) string {
 	name := reference
-	tag := ""
+	tag := defaultImageTag
 
 	if repository, digest, found := strings.Cut(
 		reference,
@@ -293,10 +302,7 @@ func pullQuery(reference string) string {
 
 	query := url.Values{}
 	query.Set("fromImage", name)
-
-	if tag != "" {
-		query.Set("tag", strings.TrimPrefix(tag, imageDigestSeparator))
-	}
+	query.Set("tag", strings.TrimPrefix(tag, imageDigestSeparator))
 
 	return query.Encode()
 }
@@ -435,6 +441,12 @@ func (c *daemonClient) AttachStdin(
 		}
 	}()
 
+	stopBounding, err := boundAttachConn(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer stopBounding()
+
 	path := "/" + engineAPIVersion + "/containers/" + containerID +
 		"/attach?stream=1&stdin=1"
 
@@ -471,6 +483,38 @@ func (c *daemonClient) AttachStdin(
 	}
 
 	return nil
+}
+
+// boundAttachConn limits the raw attach connection by the context. It ignores
+// the context after the dial, so a daemon that accepts it and stalls would
+// block the launch for good. The deadline and the close on cancellation bound
+// every read and write that follows. The returned func ends the watch.
+func boundAttachConn(
+	ctx context.Context,
+	conn net.Conn,
+) (func() bool, error) {
+	if err := conn.SetDeadline(attachDeadline(ctx)); err != nil {
+		return nil, ctxerrors.Wrap(err, "set the attach connection deadline")
+	}
+
+	return context.AfterFunc(ctx, func() {
+		if err := conn.Close(); err != nil {
+			return
+		}
+	}), nil
+}
+
+// attachDeadline is the earlier of the context deadline and the ordinary
+// daemon call timeout.
+func attachDeadline(ctx context.Context) time.Time {
+	deadline := time.Now().Add(daemonRequestTimeout)
+
+	if contextDeadline, ok := ctx.Deadline(); ok &&
+		contextDeadline.Before(deadline) {
+		return contextDeadline
+	}
+
+	return deadline
 }
 
 // openAttachStream sends the hijack request and checks the daemon accepted it.

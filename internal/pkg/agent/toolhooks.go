@@ -57,9 +57,40 @@ type toolHookRuntime struct {
 	// a rule the conversation still holds.
 	ruleRefreshTokens int
 
+	// hasCallback is set when the runner also reports to an in-process
+	// callback, which handles every event.
+	hasCallback bool
+	handledOnce sync.Once
+	handled     map[harness.HookEvent]struct{}
+
 	mutex    sync.Mutex
 	messages map[string][]string
 	denials  map[string]string
+}
+
+// handlesAny reports whether a hook or the callback could act on any of
+// events. A call with none has nothing to run, so it need not count the
+// conversation's tokens for a hook payload.
+func (h *toolHookRuntime) handlesAny(events []harness.HookEvent) bool {
+	if h.hasCallback {
+		return true
+	}
+
+	h.handledOnce.Do(func() {
+		h.handled = map[harness.HookEvent]struct{}{}
+
+		for _, hook := range h.snapshot.Hooks() {
+			h.handled[hook.Event] = struct{}{}
+		}
+	})
+
+	for _, event := range events {
+		if _, found := h.handled[event]; found {
+			return true
+		}
+	}
+
+	return false
 }
 
 func newToolHookRuntime(
@@ -104,6 +135,7 @@ func newToolHookRuntime(
 	}
 
 	return &toolHookRuntime{
+		hasCallback:   options.Callback != nil,
 		runner:        runner,
 		snapshot:      snapshot,
 		requestID:     requestID,
@@ -412,17 +444,22 @@ func (h *toolHookRuntime) post(
 		return err
 	}
 
-	if event.Result == nil || isHookDenialResult(*event.Result) {
+	if event.Result == nil {
 		return nil
 	}
 
-	content, err := markToolResult(ctx, event.Tool.Name,
-		*event.Result, h.maxResultTokens)
-	if err != nil {
-		return ctxerrors.Wrap(err, "mark untrusted tool output")
-	}
+	// A denial is Peen's own text, not tool output, so it is not wrapped. The
+	// call still queues the rules it matches, because a later call in the
+	// round leaves them to this one.
+	if !isHookDenialResult(*event.Result) {
+		content, err := markToolResult(ctx, event.Tool.Name,
+			*event.Result, h.maxResultTokens)
+		if err != nil {
+			return ctxerrors.Wrap(err, "mark untrusted tool output")
+		}
 
-	event.Result.Content = content
+		event.Result.Content = content
+	}
 
 	rules, err := h.scopedRuleBlocks(ctx, event)
 	if err != nil {
@@ -439,6 +476,10 @@ func (h *toolHookRuntime) run(
 	event *elelem.ToolEvent,
 	events []harness.HookEvent,
 ) error {
+	if !h.handlesAny(events) {
+		return nil
+	}
+
 	invocation, err := h.invocation(event)
 	if err != nil {
 		h.deny(event, hookFailureMessage(err))

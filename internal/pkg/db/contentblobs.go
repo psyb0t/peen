@@ -185,7 +185,9 @@ func (e *contentExpander) expand(tx *gorm.DB) {
 
 // compactedColumns returns the compacted JSON columns of whatever a query
 // loaded into dest. The generated repositories load one record into a pointer
-// and a list into a pointer to a slice of pointers.
+// (a querier method that returns one record, into a pointer to that pointer)
+// and a list into a pointer to a slice of pointers. A destination of any other
+// shape, such as the one `Scan`, `Rows`, or `Pluck` fills, is not restored.
 func compactedColumns(dest any) []*string {
 	if columns, ok := loadedActivityColumns(dest); ok {
 		return columns
@@ -204,6 +206,8 @@ func loadedModelCallColumns(dest any) ([]*string, bool) {
 	switch loaded := dest.(type) {
 	case *models.ModelCall:
 		columns = modelCallColumns(columns, loaded)
+	case **models.ModelCall:
+		columns = modelCallColumns(columns, *loaded)
 	case *[]*models.ModelCall:
 		for _, call := range *loaded {
 			columns = modelCallColumns(columns, call)
@@ -236,6 +240,8 @@ func loadedActivityColumns(dest any) ([]*string, bool) {
 	switch loaded := dest.(type) {
 	case *models.ExecutionActivity:
 		columns = activityColumns(columns, loaded)
+	case **models.ExecutionActivity:
+		columns = activityColumns(columns, *loaded)
 	case *[]*models.ExecutionActivity:
 		for _, activity := range *loaded {
 			columns = activityColumns(columns, activity)
@@ -257,6 +263,8 @@ func loadedExecutionColumns(dest any) []*string {
 	switch loaded := dest.(type) {
 	case *models.Execution:
 		columns = executionColumns(columns, loaded)
+	case **models.Execution:
+		columns = executionColumns(columns, *loaded)
 	case *[]*models.Execution:
 		for _, execution := range *loaded {
 			columns = executionColumns(columns, execution)

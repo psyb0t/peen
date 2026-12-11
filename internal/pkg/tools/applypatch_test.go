@@ -186,6 +186,71 @@ func TestExecutor_ApplyPatch_PreservesMissingFinalNewline(t *testing.T) {
 	assert.Equal(t, "one\nchanged", string(content))
 }
 
+// Lines added after the last line of a file must start on a new line, never
+// join the last one, whether or not the file ends with a newline.
+func TestExecutor_ApplyPatch_AddsAfterTheLastLine(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		original string
+		hunk     []string
+		want     string
+	}{
+		{
+			name:     "add only at end of file, no final newline",
+			original: "one\ntwo",
+			hunk:     []string{"@@", "+three", "*** End of File"},
+			want:     "one\ntwo\nthree",
+		},
+		{
+			name:     "anchor on the last line, no final newline",
+			original: "one\ntwo",
+			hunk:     []string{"@@ two", "+three"},
+			want:     "one\ntwo\nthree",
+		},
+		{
+			name:     "context on the last line, no final newline",
+			original: "one\ntwo",
+			hunk:     []string{"@@", " two", "+three", "*** End of File"},
+			want:     "one\ntwo\nthree",
+		},
+		{
+			name:     "add only at end of file, CRLF without final newline",
+			original: "one\r\ntwo",
+			hunk:     []string{"@@", "+three", "*** End of File"},
+			want:     "one\r\ntwo\r\nthree",
+		},
+		{
+			name:     "add only at end of file with final newline",
+			original: "one\ntwo\n",
+			hunk:     []string{"@@", "+three", "*** End of File"},
+			want:     "one\ntwo\nthree\n",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			executor, workspace := newApplyPatchTestExecutor(t, Limits{})
+			path := filepath.Join(workspace, "note.txt")
+			writeObservedPatchFile(t, executor, path, tc.original)
+
+			_, err := executor.ApplyPatch(context.Background(), ApplyPatchInput{
+				Patch: applyPatchText(strings.Join(append(
+					[]string{"*** Update File: note.txt"}, tc.hunk...,
+				), "\n")),
+			})
+			require.NoError(t, err)
+
+			content, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			assert.Equal(t, tc.want, string(content))
+		})
+	}
+}
+
 func TestExecutor_ApplyPatch_AcceptsModelCompatibleHunkSyntax(t *testing.T) {
 	t.Parallel()
 

@@ -13,6 +13,10 @@ import (
 	"github.com/psyb0t/elelem"
 )
 
+// workflowToolTimeoutText is the tool result the model reads for a call that
+// ran past its time limit.
+const workflowToolTimeoutText = "The tool ran past its time limit and was stopped, so its outcome is unknown. Check the workspace before you repeat it." //nolint:lll // One model-facing sentence group.
+
 // workflowToolEventState is what a tool event keeps between phases. Its
 // messages are not kept: each phase rebuilds them from the turn context in
 // its input, which no phase changes.
@@ -126,8 +130,10 @@ func executeWorkflowToolPhase(
 	options workflowPhaseExecutionOptions,
 ) (workflowToolPhaseState, error) {
 	state := input.State
+	outer := ctx
 
-	ctx, cancel := workflowToolPhaseContext(ctx, tool, options.Tool, &state)
+	ctx, cancel := workflowToolPhaseContext(ctx, tool, options.Tool,
+		input.Phase, &state)
 	defer cancel()
 
 	if err := ctx.Err(); err != nil {
@@ -157,29 +163,51 @@ func executeWorkflowToolPhase(
 	err = executeWorkflowToolEffect(ctx, tool, event, arguments,
 		input.Phase, &state)
 	if isWorkflowToolInterrupted(ctx, err) {
-		return state, ctxerrors.Wrap(errors.Join(err, ctx.Err()),
-			"tool phase interrupted")
-	}
-
-	if err != nil {
-		state.Outcome.Failure = toolErrorMessage(err)
-		state.Finished = true
-
-		if input.Phase == workflowToolPhasePre {
-			state.Outcome = failedWorkflowToolResult(err)
+		if !workflowToolTimedOut(outer, ctx, input.Phase) {
+			return state, ctxerrors.Wrap(errors.Join(err, ctx.Err()),
+				"tool phase interrupted")
 		}
+
+		recordWorkflowToolTimeout(event)
+
+		err = nil
 	}
 
+	recordWorkflowToolFailure(&state, input.Phase, err)
 	retainWorkflowToolEvent(event, input.Phase, &state)
 	retainWorkflowPassiveWait(input, &state, time.Now().UTC())
 
 	return state, nil
 }
 
+// recordWorkflowToolFailure ends the call on an effect error. A failed
+// pre-hook also replaces the outcome, because the handler never runs.
+func recordWorkflowToolFailure(
+	state *workflowToolPhaseState,
+	phase workflowToolPhase,
+	err error,
+) {
+	if err == nil {
+		return
+	}
+
+	state.Outcome.Failure = toolErrorMessage(err)
+	state.Finished = true
+
+	if phase == workflowToolPhasePre {
+		state.Outcome = failedWorkflowToolResult(err)
+	}
+}
+
+// workflowToolPhaseContext bounds a phase by the tool's time limit. The limit
+// covers the phases up to the handler. A phase after it only works on the
+// handler's saved result, so a pause that outlasts the limit must not turn a
+// finished call into a failed one.
 func workflowToolPhaseContext(
 	ctx context.Context,
 	tool elelem.Tool,
 	options workflowToolOptions,
+	phase workflowToolPhase,
 	state *workflowToolPhaseState,
 ) (context.Context, context.CancelFunc) {
 	if state.LastPhase == "" && state.Deadline.IsZero() {
@@ -193,11 +221,35 @@ func workflowToolPhaseContext(
 		}
 	}
 
-	if state.Deadline.IsZero() {
+	if state.Deadline.IsZero() || workflowToolPhaseAfterHandler(phase) {
 		return context.WithCancel(ctx)
 	}
 
 	return context.WithDeadline(ctx, state.Deadline)
+}
+
+func workflowToolPhaseAfterHandler(phase workflowToolPhase) bool {
+	return phase == workflowToolPhaseOutcome || phase == workflowToolPhasePost
+}
+
+// workflowToolTimedOut reports whether the handler ran past the tool's own
+// time limit while the activity around it is still alive. Any other
+// interruption, such as a pause or a shutdown, is not the tool's fault and
+// leaves the call to be retried or reconciled.
+func workflowToolTimedOut(
+	outer, phase context.Context,
+	current workflowToolPhase,
+) bool {
+	return current == workflowToolPhaseHandler && outer.Err() == nil &&
+		errors.Is(phase.Err(), context.DeadlineExceeded)
+}
+
+// recordWorkflowToolTimeout settles a handler that hit its time limit as a
+// failed call the model can read and the error hooks can see.
+func recordWorkflowToolTimeout(event *elelem.ToolEvent) {
+	result := elelem.NewToolErrorResult(workflowToolTimeoutText)
+	event.Result = &result
+	event.Err = ctxerrors.Wrap(commerr.ErrTimeout, workflowToolTimeoutText)
 }
 
 func restoreWorkflowToolEvent(

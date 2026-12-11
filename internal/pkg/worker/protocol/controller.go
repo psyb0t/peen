@@ -199,7 +199,7 @@ func (c *Controller) handleTurnCall(
 	}
 }
 
-//nolint:exhaustive,dupl // One branch per published method.
+//nolint:exhaustive // One branch per published method.
 func (c *Controller) handleModelCall(
 	ctx context.Context,
 	method Method,
@@ -215,8 +215,6 @@ func (c *Controller) handleModelCall(
 			payload,
 			c.store.FinalizeModelRun,
 		))
-	case MethodGetModelRun:
-		return served(callChild(ctx, c, payload, c.store.GetModelRun))
 	case MethodListModelRuns:
 		return served(callOptions(ctx, c, payload, c.store.ListModelRuns))
 	case MethodCreateModelCall:
@@ -252,7 +250,7 @@ func (c *Controller) handleModelCall(
 	}
 }
 
-//nolint:exhaustive,dupl // One branch per published method.
+//nolint:exhaustive // One branch per published method.
 func (c *Controller) handleJobCall(
 	ctx context.Context,
 	method Method,
@@ -544,7 +542,7 @@ func (c *Controller) handleContentBlobCall(
 	case MethodGetContentBlobs:
 		return served(c.getContentBlobs(ctx, payload))
 	case MethodReportMetrics:
-		return served(c.reportMetrics(payload))
+		return served(c.reportMetrics(ctx, payload))
 	case MethodQueryMetrics:
 		return served(c.queryMetrics(ctx, payload))
 	default:
@@ -573,13 +571,16 @@ func (c *Controller) queryMetrics(
 
 // reportMetrics hands a report to this connection's ingest, which stamps it
 // with the identity this connection authenticated.
-func (c *Controller) reportMetrics(payload json.RawMessage) (any, error) {
+func (c *Controller) reportMetrics(
+	ctx context.Context,
+	payload json.RawMessage,
+) (any, error) {
 	report, err := decode[metrics.WorkerReport](payload)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := c.metrics.Ingest(report); err != nil {
+	if err := c.metrics.Ingest(ctx, report); err != nil {
 		return nil, ctxerrors.Wrap(err, "ingest the worker metrics report")
 	}
 
@@ -1081,8 +1082,6 @@ func callNestedInput[I, R any](
 	)
 }
 
-// callNestedWrite serves a nested write whose only outcome is success or
-// failure.
 // callNestedRead serves a read addressing a record inside a child record,
 // which is one compaction inside one agent run.
 func callNestedRead[R any](
@@ -1113,6 +1112,8 @@ func callNestedRead[R any](
 	)
 }
 
+// callNestedWrite serves a nested write whose only outcome is success or
+// failure.
 func callNestedWrite[I any](
 	ctx context.Context,
 	c *Controller,

@@ -68,7 +68,7 @@ func TestAPIExecutionHistoryToolsInspectPausedWorkWithoutResuming(t *testing.T) 
 			{Name: "readExecution", ArgumentsFrom: arguments("events")},
 		},
 	})
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(newTask)
 	sendSessionMessage(t, connection, workspace.sessionID, newTask)
 	readFramesUntilTurnCompleted(t, connection)
 	results := make(map[string]api.Message)
@@ -103,7 +103,7 @@ func TestAPIExecutionHistoryToolsInspectPausedWorkWithoutResuming(t *testing.T) 
 		results[testinfra.ScriptedCallID(2)].Content)), &events))
 	require.NotEmpty(t, events.Events.Items)
 	assert.Equal(t, page.Items[0].ID, events.Events.Items[0].ExecutionID)
-	assert.Len(t, providerRequestsSince(before), 4, "reading history must not restart the old model request")
+	assert.Len(t, providerRequestsSince(newTask, before), 4, "reading history must not restart the old model request")
 }
 
 func TestAPIExecutionResumeHandsOffAfterCurrentTurn(t *testing.T) {
@@ -150,7 +150,7 @@ func TestAPIExecutionResumeHandsOffAfterCurrentTurn(t *testing.T) {
 			}},
 		},
 	})
-	before := len(integrationInfra.ProviderRequests())
+	before := len(integrationInfra.ProviderRequestsForAny(oldTask, newTask))
 	sendSessionMessage(t, connection, workspace.sessionID, newTask)
 	readFramesUntilTurnCompleted(t, connection)
 	results := make(map[string]api.Message)
@@ -181,7 +181,7 @@ func TestAPIExecutionResumeHandsOffAfterCurrentTurn(t *testing.T) {
 	require.NotNil(t, inspected.Execution)
 	assert.Contains(t, []models.ExecutionState{models.ExecutionStateQueued, models.ExecutionStateRunning}, inspected.Execution.State)
 	assert.Equal(t, original.ControlRevision+1, inspected.Execution.ControlRevision)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := apiRequest(t, http.MethodGet, sessionPath+"/events?limit=100&order=desc", nil,
 			withHeader(authenticatedHeaders(), headerSessionID, workspace.sessionID.String()))
 		requireAPIStatus(t, response, http.StatusOK)
@@ -200,7 +200,7 @@ func TestAPIExecutionResumeHandsOffAfterCurrentTurn(t *testing.T) {
 
 		return originalSequence > currentSequence && currentSequence > 0
 	}, requestTimeout, 50*time.Millisecond)
-	assert.Len(t, providerRequestsSince(before), 5, "the original model retries once after the current request's four rounds")
+	assert.Len(t, providerRequestsSinceAny(before, oldTask, newTask), 5, "the original model retries once after the current request's four rounds")
 }
 
 func TestAPIExecutionEffectCrashResumesBeforeQueuedMessage(t *testing.T) {
@@ -258,7 +258,7 @@ func TestAPIExecutionEffectCrashResumesBeforeQueuedMessage(t *testing.T) {
 	queued := awaitAPIWebSocketCompletion(t, connection, true)
 	require.True(t, queued.result.Queued)
 	hold.Release()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		messages := toolMessages(t, workspace.sessionID)
 
 		return len(messages) == 3
@@ -275,7 +275,7 @@ func TestAPIExecutionEffectCrashResumesBeforeQueuedMessage(t *testing.T) {
 	}
 	assert.Contains(t, messages[1].Content, "effect")
 	assert.Contains(t, messages[2].Content, "attempt")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := apiRequest(t, http.MethodGet,
 			sessionPath+"/events?limit=100&order=desc", nil,
 			withHeader(authenticatedHeaders(), headerSessionID,

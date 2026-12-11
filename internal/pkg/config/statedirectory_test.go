@@ -20,6 +20,10 @@ const (
 	stateTestContextTokens   = 8192
 	stateTestOutputTokens    = 1024
 	stateTestDirMode         = 0o700
+
+	// stateTestNoDockerSocket names a socket that does not exist, so no
+	// test here reads the machine's DOCKER_HOST or its real Docker daemon.
+	stateTestNoDockerSocket = "/nonexistent/peen-test/docker.sock"
 )
 
 func stateTestConfig() config.Config {
@@ -37,7 +41,7 @@ func stateTestConfig() config.Config {
 		ModelRequestTimeout:    time.Minute,
 		HTTPListenAddress:      ":8080",
 		MetricsListenAddress:   "127.0.0.1:9090",
-	}
+	}.WithDockerEnvironment("", stateTestNoDockerSocket)
 }
 
 // PEEN_CONFIG_DIR is mounted into every Docker worker read-only. Controller

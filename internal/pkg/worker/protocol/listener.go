@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
@@ -25,6 +26,15 @@ const (
 
 	// socketMode keeps one session's socket private for the same reason.
 	socketMode os.FileMode = 0o600
+
+	// helloTimeout bounds how long an accepted connection may take to send
+	// its hello. A launched worker dials and says hello at once.
+	helloTimeout = 30 * time.Second
+
+	// maxPendingRegistrations caps the connections waiting for their hello
+	// at once. One session has one worker, so a few is plenty, and a process
+	// that opens more cannot exhaust the controller's file descriptors.
+	maxPendingRegistrations = 4
 )
 
 // Registrar verifies one worker's registration.
@@ -64,8 +74,22 @@ type Listener struct {
 
 	mutex     sync.Mutex
 	connected *Worker
+
+	// registering is true while one hello is being accepted, so a second
+	// hello is refused before the first worker is published.
+	registering bool
+
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// helloTimeout is the hello deadline, helloTimeout unless a test
+	// shortens it. pending holds one token per connection still registering.
+	helloTimeout time.Duration
+	pending      chan struct{}
+
+	// beforeAck runs just before a hello ack is written, with the listener's
+	// mutex held. Only tests set it.
+	beforeAck func()
 }
 
 // Worker is a registered worker as the controller holds it.
@@ -150,12 +174,14 @@ func Listen(
 	}
 
 	listener := &Listener{
-		closed:     make(chan struct{}),
-		socketPath: socketPath,
-		sessionID:  sessionID,
-		registrar:  registrar,
-		store:      store,
-		net:        socket,
+		closed:       make(chan struct{}),
+		socketPath:   socketPath,
+		sessionID:    sessionID,
+		registrar:    registrar,
+		store:        store,
+		net:          socket,
+		helloTimeout: helloTimeout,
+		pending:      make(chan struct{}, maxPendingRegistrations),
 	}
 	for _, option := range options {
 		option(listener)
@@ -193,15 +219,40 @@ func (l *Listener) Serve(ctx context.Context) error {
 			return ctxerrors.Wrap(err, "accept a worker connection")
 		}
 
-		go l.serveConnection(ctx, socket)
+		select {
+		case l.pending <- struct{}{}:
+			go l.serveConnection(ctx, socket)
+		default:
+			l.refuseOverLimit(ctx, socket)
+		}
+	}
+}
+
+// refuseOverLimit closes a connection that arrived while
+// maxPendingRegistrations others were still registering.
+func (l *Listener) refuseOverLimit(ctx context.Context, socket net.Conn) {
+	logger := ctxscope.GetLogger(ctx)
+
+	logger.Warn(
+		"worker connection refused",
+		"reason", "too_many_pending_registrations",
+		"session_id", l.sessionID.String(),
+	)
+
+	if err := socket.Close(); err != nil {
+		logger.Debug("closing a refused worker socket failed", "err", err)
 	}
 }
 
 // serveConnection registers one worker and serves it until it disconnects.
+// Its pending slot is given back once registration ends, before a refused
+// socket closes, so the next connection finds the slot free.
 func (l *Listener) serveConnection(ctx context.Context, socket net.Conn) {
 	logger := ctxscope.GetLogger(ctx)
 
 	registered, conn, err := l.register(ctx, socket)
+	<-l.pending
+
 	if err != nil {
 		logger.Warn(
 			"worker registration refused",
@@ -230,6 +281,27 @@ func (l *Listener) serveConnection(ctx context.Context, socket net.Conn) {
 	}
 }
 
+// receiveHello reads a connection's first frame within helloTimeout, then
+// lifts the deadline so a registered worker may stay idle.
+func (l *Listener) receiveHello(socket net.Conn, conn *Conn) (Frame, error) {
+	if err := socket.SetReadDeadline(
+		time.Now().Add(l.helloTimeout),
+	); err != nil {
+		return Frame{}, ctxerrors.Wrap(err, "set the worker hello deadline")
+	}
+
+	frame, err := conn.Receive()
+	if err != nil {
+		return Frame{}, ctxerrors.Wrap(err, "read the worker hello")
+	}
+
+	if err := socket.SetReadDeadline(time.Time{}); err != nil {
+		return Frame{}, ctxerrors.Wrap(err, "clear the worker hello deadline")
+	}
+
+	return frame, nil
+}
+
 // register reads the hello frame, verifies it, and answers.
 func (l *Listener) register(
 	ctx context.Context,
@@ -237,9 +309,9 @@ func (l *Listener) register(
 ) (*Worker, *Conn, error) {
 	conn := NewConn(socket, nil)
 
-	frame, err := conn.Receive()
+	frame, err := l.receiveHello(socket, conn)
 	if err != nil {
-		return nil, nil, ctxerrors.Wrap(err, "read the worker hello")
+		return nil, nil, err
 	}
 
 	if frame.Kind != KindHello {
@@ -293,7 +365,57 @@ func (l *Listener) register(
 }
 
 // accept installs the per-session handler and confirms registration.
+//
+// The worker becomes visible through Connected only once its hello ack is
+// written, so no command can reach a worker still reading its registration
+// answer. Until then a reservation keeps a second hello out. A failed ack
+// gives the reservation back and releases what the registration created, so
+// the session can register again.
 func (l *Listener) accept(
+	ctx context.Context,
+	conn *Conn,
+	hello Hello,
+	ack HelloAck,
+) (*Worker, error) {
+	if err := l.reserve(conn); err != nil {
+		return nil, err
+	}
+
+	registered, err := l.install(ctx, conn, hello, ack)
+	if err != nil {
+		l.mutex.Lock()
+		l.registering = false
+		l.mutex.Unlock()
+
+		return nil, err
+	}
+
+	return registered, nil
+}
+
+// reserve claims the session's one worker slot, or refuses the registration.
+func (l *Listener) reserve(conn *Conn) error {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	if l.connected != nil || l.registering {
+		refusal := ctxerrors.Wrap(
+			commerr.ErrConflict,
+			"this session already has a live worker",
+		)
+		l.refuse(conn, refusal)
+
+		return refusal
+	}
+
+	l.registering = true
+
+	return nil
+}
+
+// install builds the worker's handler, writes the hello ack, and publishes the
+// worker. On failure it closes the connection and the metrics ingest.
+func (l *Listener) install(
 	ctx context.Context,
 	conn *Conn,
 	hello Hello,
@@ -316,39 +438,50 @@ func (l *Listener) accept(
 		GenerationID: hello.GenerationID,
 		metrics:      controller.metrics,
 	}
-
-	l.mutex.Lock()
-
-	if l.connected != nil {
-		l.mutex.Unlock()
-
-		refusal := ctxerrors.Wrap(
-			commerr.ErrConflict,
-			"this session already has a live worker",
-		)
-		l.refuse(conn, refusal)
-
-		return nil, refusal
-	}
-
-	l.connected = registered
-	l.mutex.Unlock()
-
 	conn.handler = controller
 
+	if err := l.publish(conn, registered, ack); err != nil {
+		controller.metrics.Close()
+		controller.releaseWorkflows()
+		conn.Close()
+
+		return nil, err
+	}
+
+	return registered, nil
+}
+
+// publish writes the hello ack and then makes the worker visible, both under
+// the listener's mutex. A caller of Connected waits for the mutex, so it sees
+// the worker only after the ack is on the wire.
+func (l *Listener) publish(
+	conn *Conn,
+	registered *Worker,
+	ack HelloAck,
+) error {
 	payload, err := json.Marshal(ack)
 	if err != nil {
-		return nil, ctxerrors.Wrap(err, "encode the worker hello ack")
+		return ctxerrors.Wrap(err, "encode the worker hello ack")
+	}
+
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	if l.beforeAck != nil {
+		l.beforeAck()
 	}
 
 	if err := conn.Send(Frame{
 		Kind:    KindHelloAck,
 		Payload: payload,
 	}); err != nil {
-		return nil, err
+		return err
 	}
 
-	return registered, nil
+	l.connected = registered
+	l.registering = false
+
+	return nil
 }
 
 // refuse answers a rejected registration so the worker exits with a reason

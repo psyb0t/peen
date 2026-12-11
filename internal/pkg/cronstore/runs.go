@@ -58,8 +58,15 @@ func (s *Store) FinishRun(
 		return nil
 	}
 
-	if current.StartedAt == nil || finishedAt.Before(*current.StartedAt) {
+	if current.StartedAt == nil {
 		return invalidInput()
+	}
+
+	// Both times come from the wall clock, which can step backwards while a
+	// run is in flight. The run still ended, so the finish time is held at the
+	// start time instead of leaving the run running.
+	if finishedAt.Before(*current.StartedAt) {
+		finishedAt = *current.StartedAt
 	}
 
 	_, err = repo.WithContext(ctx).Where(repo.ID.Eq(runID),

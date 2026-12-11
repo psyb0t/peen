@@ -371,9 +371,12 @@ func (s agentRunCompactionSink) persist(
 
 // handle is Peen's PreMaxTokensReached hook.
 //
-// Every failure path returns an error and leaves event.Messages as it found
-// them. Elelem aborts the run on a handler error, which is the point: the
-// alternative to a stored summary is dropping conversation the caller can
+// A prefix that cannot be selected for a summary makes room without one:
+// handleUnselectablePrefix leaves older history out of the request with
+// fitRequestContext and returns nil, and the stored transcript keeps it.
+// Every other failure path returns an error and leaves event.Messages as it
+// found them. Elelem aborts the run on a handler error, which is the point:
+// the alternative to a stored summary is dropping conversation the caller can
 // neither see in the response nor reconstruct afterwards.
 //
 //nolint:funlen // One compaction safety boundary.
@@ -382,6 +385,9 @@ func (c *compactor) handle(
 	event *elelem.TokenLimitEvent,
 ) (handleErr error) {
 	startedAt := time.Now()
+	// The estimate that went over the budget. Counting candidates and
+	// installing the summary overwrite the event's own field.
+	triggeredTokens := event.EstimatedTokens
 
 	runtimecontext.Logger(ctx).Debug(
 		"context compaction started",
@@ -418,15 +424,16 @@ func (c *compactor) handle(
 
 	summary, err := c.summarize(ctx, c.renderTranscript(event.Messages, units))
 	if err != nil {
-		return ctxerrors.Wrap(err, "summarize completed prefix")
+		return fitAfterSummaryFailure(ctx, event, ctxerrors.Wrap(
+			err, "summarize completed prefix"))
 	}
 
 	text := strings.TrimSpace(summary.Text)
 	if text == "" {
-		return ctxerrors.Wrap(
+		return fitAfterSummaryFailure(ctx, event, ctxerrors.Wrap(
 			ErrCompactionEmptySummary,
 			"the compaction model returned no summary",
-		)
+		))
 	}
 
 	payload := c.hookPayload(event, units, messagesCovered, 0)
@@ -437,6 +444,10 @@ func (c *compactor) handle(
 	outcome := c.summaryOutcome(units, summary)
 
 	if err := c.commit(ctx, event, units, text, summary); err != nil {
+		if errors.Is(err, ErrCompactionInsufficient) {
+			return fitAfterSummaryFailure(ctx, event, err)
+		}
+
 		return err
 	}
 
@@ -446,6 +457,8 @@ func (c *compactor) handle(
 		messagesCovered,
 		summary.OutputTokens,
 	)
+	payload.EstimatedTokens = triggeredTokens
+
 	if err := c.runHook(
 		ctx,
 		harness.HookEventPostCompact,
@@ -460,7 +473,7 @@ func (c *compactor) handle(
 	}
 
 	outcome.log(ctx,
-		"estimated_tokens", event.EstimatedTokens,
+		"estimated_tokens", triggeredTokens,
 		"budget_tokens", event.BudgetTokens,
 		"round", event.Round,
 	)
@@ -618,6 +631,33 @@ func logNothingToSummarize(ctx context.Context, err error) {
 	)
 }
 
+// fitAfterSummaryFailure makes room for the request without a summary when
+// the summary call failed, came back empty, or did not leave the request
+// under budget, so the model request that follows drops the oldest history to
+// fit, as the compaction setting documents. A turn that is being cancelled
+// still fails, because it has no next request.
+func fitAfterSummaryFailure(
+	ctx context.Context,
+	event *elelem.TokenLimitEvent,
+	cause error,
+) error {
+	if ctx.Err() != nil {
+		return cause
+	}
+
+	runtimecontext.Logger(ctx).Warn(
+		"compaction summary failed, dropping the oldest history instead",
+		"reason", compactionReasonSummaryFailed,
+		"err", cause,
+	)
+
+	if err := fitRequestContext(ctx, event); err != nil {
+		return ctxerrors.Wrap(err, "fit request without a summary")
+	}
+
+	return nil
+}
+
 // leaveHistoryAfterSummaryFailure keeps the saved context when a summary call
 // failed or came back empty, so the model request that follows drops the
 // oldest history to fit, as the compaction setting documents. A turn that is
@@ -665,7 +705,12 @@ func (c *compactor) selectPrefix(
 	}
 
 	original := event.Messages
-	defer func() { event.Messages = original }()
+	triggeredTokens := event.EstimatedTokens
+
+	defer func() {
+		event.Messages = original
+		event.EstimatedTokens = triggeredTokens
+	}()
 
 	eligible := ranges[len(ranges)-1].last
 
@@ -704,10 +749,18 @@ func (c *compactor) selectPrefix(
 
 	return 0, 0, ctxerrors.Wrapf(
 		ErrCompactionUnavailable,
-		"%d eligible units do not free the %d token minimum summary room",
+		"%d eligible units do not free the %d token smallest summary room",
 		eligible,
-		min(c.options.MaxOutputTokens, compactionMinimumSummaryTokens),
+		smallestCompactionSummaryRoom(c.options.MaxOutputTokens),
 	)
+}
+
+// smallestCompactionSummaryRoom is the last room compactionSummaryRooms
+// tries for configured.
+func smallestCompactionSummaryRoom(configured int) int {
+	rooms := compactionSummaryRooms(configured)
+
+	return rooms[len(rooms)-1]
 }
 
 // extendToTarget returns the fewest units, from fitting onward, whose
@@ -1212,8 +1265,10 @@ func (c *compactor) newCompactionAudit(
 // context window, so Elelem would otherwise install DropOldestUnits here and
 // quietly drop the oldest part of the prefix. That prefix would still be
 // marked covered by the stored row, which is the exact silent loss this whole
-// policy exists to prevent. Failing instead aborts the turn and changes no
-// history.
+// policy exists to prevent. Failing instead returns ErrCompactionUnavailable
+// and changes no history. summarizeShrinkingTranscript catches that error and
+// retries with shorter tool results in the transcript, and the caller treats
+// what is left as a prefix that cannot be summarized.
 func rejectCompactionBudget(
 	_ context.Context,
 	event *elelem.TokenLimitEvent,

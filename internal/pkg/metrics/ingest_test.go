@@ -67,7 +67,7 @@ func TestWorkerReportsCountOnTheControllerRegistry(t *testing.T) {
 
 	fixture := newIngestFixture(t)
 
-	require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 		Observations: []Observation{
 			{
 				Kind: KindModel, Name: testModel, Stage: testStage,
@@ -106,7 +106,7 @@ func TestWorkerIdentityComesFromTheConnection(t *testing.T) {
 	fixture := newIngestFixture(t)
 	turnID := uuid.New().String()
 
-	require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 		Observations: []Observation{{
 			Kind:               KindTool,
 			Name:               testTool,
@@ -144,7 +144,7 @@ func TestWorkerCannotReportControllerFacts(t *testing.T) {
 
 			fixture := newIngestFixture(t)
 
-			require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+			require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 				Observations: []Observation{{
 					Kind: kind, Outcome: OutcomeSuccess,
 				}},
@@ -159,7 +159,7 @@ func TestWorkerReportOverTheLimitIsRefused(t *testing.T) {
 
 	fixture := newIngestFixture(t)
 
-	err := fixture.ingest.Ingest(WorkerReport{
+	err := fixture.ingest.Ingest(t.Context(), WorkerReport{
 		Observations: make([]Observation, MaxReportObservations+1),
 	})
 
@@ -173,7 +173,7 @@ func TestUntrustedValuesAreBounded(t *testing.T) {
 	fixture := newIngestFixture(t)
 	farFuture := time.Now().Add(time.Hour)
 
-	require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 		Observations: []Observation{{
 			Kind:        KindTool,
 			At:          farFuture,
@@ -198,8 +198,8 @@ func TestWorkerCannotGrowTheSeriesSetWithoutBound(t *testing.T) {
 
 	fixture := newIngestFixture(t)
 
-	for index := range maxLabelValues + 1 {
-		require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+	for index := range maxWorkerLabelSets + 1 {
+		require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 			Observations: []Observation{{
 				Kind:    KindTool,
 				Name:    fmt.Sprintf("tool%d", index),
@@ -212,12 +212,158 @@ func TestWorkerCannotGrowTheSeriesSetWithoutBound(t *testing.T) {
 	assert.Equal(t, overflowLabel, observations[len(observations)-1].Name)
 }
 
+func labelSetsOf(observations []Observation) map[labelSet]int {
+	sets := map[labelSet]int{}
+	for _, observation := range observations {
+		sets[labelSet{
+			name:     observation.Name,
+			stage:    observation.Stage,
+			function: observation.Function,
+		}]++
+	}
+
+	return sets
+}
+
+func modelObservation(name, stage, function string) Observation {
+	return Observation{
+		Kind:     KindModel,
+		Name:     name,
+		Stage:    stage,
+		Function: function,
+		Outcome:  OutcomeSuccess,
+	}
+}
+
+func TestWorkerCannotMultiplySeriesFromFewLabelValues(t *testing.T) {
+	t.Parallel()
+
+	fixture := newIngestFixture(t)
+
+	// 16 names and 17 stages are 33 distinct values, far under the cap, but
+	// 272 combinations, and each combination is its own series.
+	const names, stages = 16, 17
+
+	for name := range names {
+		observations := make([]Observation, 0, stages)
+		for stage := range stages {
+			observations = append(observations, modelObservation(
+				fmt.Sprintf("model%d", name),
+				fmt.Sprintf("stage%d", stage),
+				"call",
+			))
+		}
+
+		require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+			Observations: observations,
+		}))
+	}
+
+	sets := labelSetsOf(fixture.sink.all())
+
+	assert.Len(t, sets, maxWorkerLabelSets+1,
+		"admitted combinations plus the one overflow set")
+	assert.Equal(t, names*stages-maxWorkerLabelSets, sets[overflowLabelSet()])
+}
+
+func TestWorkerKeepsAnAdmittedLabelSetAfterTheCap(t *testing.T) {
+	t.Parallel()
+
+	fixture := newIngestFixture(t)
+
+	for index := range maxWorkerLabelSets + 10 {
+		require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+			Observations: []Observation{modelObservation(
+				fmt.Sprintf("model%d", index), "stage", "call",
+			)},
+		}))
+	}
+
+	// The first set was admitted before the cap, so it keeps its labels.
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+		Observations: []Observation{
+			modelObservation("model0", "stage", "call"),
+		},
+	}))
+
+	observations := fixture.sink.all()
+	last := observations[len(observations)-1]
+	assert.Equal(t, "model0", last.Name)
+	assert.Equal(t, "stage", last.Stage)
+	assert.Equal(t, "call", last.Function)
+
+	// A set that differs only in its function is a new set. Past the cap it
+	// loses every label, not only the new value.
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+		Observations: []Observation{
+			modelObservation("model0", "stage", "stream"),
+		},
+	}))
+
+	observations = fixture.sink.all()
+	last = observations[len(observations)-1]
+	assert.Equal(t, overflowLabel, last.Name)
+	assert.Equal(t, overflowLabel, last.Stage)
+	assert.Equal(t, overflowLabel, last.Function)
+}
+
+func TestWorkerLabelSetCapIsPerKind(t *testing.T) {
+	t.Parallel()
+
+	fixture := newIngestFixture(t)
+
+	for index := range maxWorkerLabelSets + 1 {
+		require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+			Observations: []Observation{{
+				Kind:    KindTool,
+				Name:    fmt.Sprintf("tool%d", index),
+				Outcome: OutcomeSuccess,
+			}},
+		}))
+	}
+
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+		Observations: []Observation{
+			modelObservation("model", "stage", "call"),
+		},
+	}))
+
+	observations := fixture.sink.all()
+	assert.Equal(t, "model", observations[len(observations)-1].Name,
+		"a full tool pool does not overflow model labels")
+}
+
+func TestTruncatedLabelsShareOneLabelSet(t *testing.T) {
+	t.Parallel()
+
+	fixture := newIngestFixture(t)
+	prefix := strings.Repeat("x", maxLabelBytes)
+
+	// Every name differs only past the byte limit, so all of them are the
+	// same label after truncation and take one slot.
+	for index := range maxLabelSets + 10 {
+		require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
+			Observations: []Observation{modelObservation(
+				fmt.Sprintf("%s%d", prefix, index), "stage", "call",
+			)},
+		}))
+	}
+
+	sets := labelSetsOf(fixture.sink.all())
+	assert.Len(t, sets, 1)
+	assert.Equal(t, maxLabelSets+10, sets[labelSet{
+		name:     prefix,
+		stage:    "stage",
+		function: "call",
+	}])
+}
+
 func TestClosingAWorkerEndsItsJobsOnTheGauge(t *testing.T) {
 	t.Parallel()
 
 	fixture := newIngestFixture(t)
 
-	require.NoError(t, fixture.ingest.Ingest(WorkerReport{
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{
 		Observations: []Observation{
 			{Kind: KindJobStarted},
 			{Kind: KindJobStarted},
@@ -246,7 +392,7 @@ func TestReportedDropsAreCounted(t *testing.T) {
 
 	fixture := newIngestFixture(t)
 
-	require.NoError(t, fixture.ingest.Ingest(WorkerReport{Dropped: 3}))
+	require.NoError(t, fixture.ingest.Ingest(t.Context(), WorkerReport{Dropped: 3}))
 
 	assert.Equal(t, float64(3), metricForLabels(
 		t, metricFamilies(t, fixture.collector),
@@ -262,6 +408,6 @@ func TestNilIngestIsSafe(t *testing.T) {
 
 	var ingest *WorkerIngest
 
-	require.NoError(t, ingest.Ingest(WorkerReport{}))
+	require.NoError(t, ingest.Ingest(t.Context(), WorkerReport{}))
 	ingest.Close()
 }

@@ -461,8 +461,7 @@ func TestWriteFile_AtomicFailureLeavesOriginalIntact(t *testing.T) {
 	})
 
 	// Only the accessible failure surface (permission denied creating the
-	// same-directory temp file) can be induced from a black-box test without
-	// touching fsutil.go, which this lane does not own.
+	// same-directory temp file) can be induced from a black-box test.
 	_, err := exec.WriteFile(context.Background(), WriteFileInput{
 		Path:           path,
 		Content:        "new content",

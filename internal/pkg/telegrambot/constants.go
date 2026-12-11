@@ -7,11 +7,11 @@ const (
 	textLimit           = 4096
 	pollSeconds         = 30
 	retryDelay          = time.Second
+	maxRetryDelay       = time.Minute
 	maximumFileBytes    = 20 << 20
 	defaultMessageBytes = 262144
 	defaultPromptBytes  = 65536
 	defaultImageBytes   = 5 << 20
-	defaultImages       = 4
 	directoryMode       = 0o750
 	uploadsDirectory    = "uploads"
 	chatDirectoryPrefix = "chat_"
@@ -22,6 +22,7 @@ const (
 	replyCancelled      = "Cancellation requested."
 	replyFailed         = "The request failed."
 	replyEmpty          = "The turn completed without text."
+	replyNoModels       = "No models are configured."
 	replyUnknownCommand = "Unknown command. Use /help."
 	helpText            = `/model [id]
 /effort [level]

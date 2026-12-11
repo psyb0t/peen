@@ -30,20 +30,9 @@ func startApp(
 	ctx context.Context,
 	root string,
 	provider *openAIModelsMock,
-	listenAddress string,
-	metricsListenAddress string,
 ) (*Infra, error) {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, appBootTimeout)
 	defer cancelStartup()
-
-	environment, err := appEnvironment(
-		provider.server.URL,
-		listenAddress,
-		metricsListenAddress,
-	)
-	if err != nil {
-		return setupFailure(provider, err)
-	}
 
 	coverage, err := appCoverageFor(root)
 	if err != nil {
@@ -56,6 +45,14 @@ func startApp(
 		appImageBuildBackoff, func(ctx context.Context) (string, error) {
 			return buildAppImage(ctx, request)
 		})
+	if err != nil {
+		return failedContainerSetup(startupCtx, nil, image, provider, err)
+	}
+
+	environment, listenAddress, metricsAddress, err := reservedAppEnvironment(
+		startupCtx,
+		provider,
+	)
 	if err != nil {
 		return failedContainerSetup(startupCtx, nil, image, provider, err)
 	}
@@ -78,7 +75,7 @@ func startApp(
 		App:        container,
 		baseURL:    appURLPrefix + listenAddress,
 		image:      image,
-		metricsURL: appURLPrefix + metricsListenAddress,
+		metricsURL: appURLPrefix + metricsAddress,
 		client:     &http.Client{Timeout: appRequestTimeout},
 		provider:   provider,
 	}
@@ -87,6 +84,31 @@ func startApp(
 	}
 
 	return infra, nil
+}
+
+// reservedAppEnvironment reserves the two listener addresses and builds the
+// controller's environment around them. It runs after the image build, which
+// can take minutes, so the window before the controller binds the ports is as
+// short as it can be.
+func reservedAppEnvironment(
+	ctx context.Context,
+	provider *openAIModelsMock,
+) (map[string]string, string, string, error) {
+	listenAddress, metricsListenAddress, err := reserveLoopbackAddressPair(ctx)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	environment, err := appEnvironment(
+		provider.server.URL,
+		listenAddress,
+		metricsListenAddress,
+	)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	return environment, listenAddress, metricsListenAddress, nil
 }
 
 func appContainerRequest(
@@ -98,6 +120,7 @@ func appContainerRequest(
 		Image:      image,
 		Entrypoint: []string{"/bin/sh", "-ceu", appBootstrapCommand},
 		Env:        environment,
+		Labels:     testinfraLabels(),
 		WorkingDir: appWorkingDirectory,
 		Files: []testcontainers.ContainerFile{
 			{
@@ -160,6 +183,7 @@ func appImageBuildOptions(
 		BuildArgs:   request.GetBuildArgs(),
 		Dockerfile:  request.GetDockerfile(),
 		ForceRemove: true,
+		Labels:      testinfraLabels(),
 		Remove:      true,
 		Tags:        []string{image},
 		Version:     build.BuilderV1,
@@ -396,24 +420,33 @@ func appEnvironment(
 	}, nil
 }
 
-func reserveLoopbackAddress(ctx context.Context) (string, error) {
+// reserveLoopbackAddressPair returns two distinct loopback addresses. Both
+// listeners stay open until both ports are known, because the kernel may hand
+// a just-closed port back to the next call.
+func reserveLoopbackAddressPair(ctx context.Context) (string, string, error) {
 	listenerConfig := net.ListenConfig{}
 
-	listener, err := listenerConfig.Listen(
-		ctx,
-		appNetwork,
-		appLoopbackAddress,
-	)
+	first, err := listenerConfig.Listen(ctx, appNetwork, appLoopbackAddress)
 	if err != nil {
-		return "", ctxerrors.Wrap(err, "reserve loopback API address")
+		return "", "", ctxerrors.Wrap(err, "reserve loopback API address")
 	}
 
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		return "", ctxerrors.Wrap(err, "release loopback API address")
+	second, err := listenerConfig.Listen(ctx, appNetwork, appLoopbackAddress)
+	if err != nil {
+		return "", "", errors.Join(
+			ctxerrors.Wrap(err, "reserve loopback metrics address"),
+			first.Close(),
+		)
 	}
 
-	return address, nil
+	firstAddress := first.Addr().String()
+	secondAddress := second.Addr().String()
+
+	if err := errors.Join(first.Close(), second.Close()); err != nil {
+		return "", "", ctxerrors.Wrap(err, "release loopback addresses")
+	}
+
+	return firstAddress, secondAddress, nil
 }
 
 // repoRoot walks up from the test's working directory to the module root (the

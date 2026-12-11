@@ -254,18 +254,22 @@ func claimWhenReady[T any](
 }
 
 // claimUnlessDone answers an empty claim once the caller has stopped
-// waiting, including a claim that the cancellation cut off mid-query.
+// waiting, including a claim that the cancellation cut off mid-query. A claim
+// that returned a task is returned even after the cancellation: the backend
+// has committed the lease for it, and dropping it would leave it locked until
+// the lease expires.
 func claimUnlessDone[T any](
 	ctx context.Context,
 	claim func() (*T, error),
 ) (*T, error) {
-	var (
-		task *T
-		err  error
-	)
+	if ctx.Err() != nil {
+		//nolint:nilnil,nilerr // The backend answers an empty claim this way.
+		return nil, nil
+	}
 
-	if ctx.Err() == nil {
-		task, err = claim()
+	task, err := claim()
+	if task != nil {
+		return task, err
 	}
 
 	if ctx.Err() != nil {

@@ -27,12 +27,15 @@ type activeUserMessageQueue struct {
 	capacity             int
 	closed               bool
 	deferUntilCompletion bool
-	pending              []queuedUserMessage
-	executionID          uuid.UUID
-	workflowPending      map[uuid.UUID]int
-	stopRevision         int64
-	retired              chan struct{}
-	retireOnce           sync.Once
+	// completionSealed says the root reserved its completion boundary, so a
+	// later message waits for the next turn instead of extending this one.
+	completionSealed bool
+	pending          []queuedUserMessage
+	executionID      uuid.UUID
+	workflowPending  map[uuid.UUID]int
+	stopRevision     int64
+	retired          chan struct{}
+	retireOnce       sync.Once
 
 	// arrived is closed and replaced each time a message is queued, so the
 	// root's waitMessages and ask can block on whatever the current channel

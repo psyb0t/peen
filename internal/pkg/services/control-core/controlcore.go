@@ -57,6 +57,10 @@ type serviceDependencies struct {
 type ControlCore struct {
 	dependencies serviceDependencies
 
+	// crashResume closes when the crash-resume goroutine has ended. It is nil
+	// until openCore has started it.
+	crashResume <-chan struct{}
+
 	readyOnce sync.Once
 	ready     chan struct{}
 }
@@ -329,7 +333,9 @@ func (s *ControlCore) openCore(
 		return nil, errors.Join(err, closeState(ctx, assembled.Handle))
 	}
 
-	startCrashResume(ctx, config.ResumesAfterCrash(), assembled.Store, workers)
+	s.crashResume = startCrashResume(
+		ctx, config.ResumesAfterCrash(), assembled.Store, workers,
+	)
 
 	// The controller runs no model loop of its own, so a turn an event wakes
 	// goes to the session's worker like a turn a client sends.
@@ -461,10 +467,32 @@ func openMetricsStore(
 	return store
 }
 
-// closeCore ends supervised work and closes SQLite. It runs after control-api
-// has already stopped accepting requests, because servicepack stops services in
-// reverse dependency order.
+// closeCore ends supervised work and closes SQLite. Every service's Run
+// context ends at the same moment, whatever their dependency order, so it
+// first waits for the services that hold the Core through the handoff, such
+// as control-api draining its requests, for at most
+// control.DependentDrainTimeout.
 func (s *ControlCore) closeCore(ctx context.Context, core *control.Core) error {
+	// A worker launch crash resume began must end before the workers are
+	// stopped, or it could start one after the snapshot StopAll takes.
+	if s.crashResume != nil {
+		awaitCrashResume(ctx, s.crashResume, control.DependentDrainTimeout)
+	}
+
+	drainCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		control.DependentDrainTimeout,
+	)
+	defer cancel()
+
+	if err := s.dependencies.handoff.Drain(drainCtx); err != nil {
+		ctxscope.GetLogger(ctx).Warn(
+			"services still using the control core, closing it anyway",
+			"reason", "dependent_drain_timeout",
+			"err", err,
+		)
+	}
+
 	s.dependencies.handoff.Clear()
 
 	if core.Cron != nil {
@@ -780,8 +808,6 @@ func configuredAuditLogDirectory() (string, error) {
 	return config.Directory, nil
 }
 
-// closeState closes the durable store, reporting rather than hiding a failure
-// so a corrupted shutdown does not look clean.
 // closeMetricsStore runs after the workers stop, so their last reports are
 // written, and it stops the sink first so nothing queues behind the writer.
 func closeMetricsStore(ctx context.Context, core *control.Core) error {
@@ -805,6 +831,8 @@ func closeMetricsStore(ctx context.Context, core *control.Core) error {
 	return nil
 }
 
+// closeState closes the durable store, reporting rather than hiding a failure
+// so a corrupted shutdown does not look clean.
 func closeState(ctx context.Context, handle *db.Handle) error {
 	if err := handle.Close(); err != nil {
 		wrapped := ctxerrors.Wrap(err, "close control state")

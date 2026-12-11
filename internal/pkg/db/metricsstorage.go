@@ -41,8 +41,10 @@ type MetricsStorage struct {
 }
 
 // OpenMetricsStorage opens metrics.db and applies its embedded migrations. The
-// file is disposable, so one whose schema differs from what this build expects
-// is moved aside to metrics.db.stale and a new one takes its place.
+// file is disposable, so one whose schema differs from what this build expects,
+// that fails its migration (a dirty one, or one a newer build recorded), or
+// that fails its integrity check is moved aside to metrics.db.stale and a new
+// one takes its place.
 func OpenMetricsStorage(
 	ctx context.Context,
 	cfg Config,
@@ -53,6 +55,18 @@ func OpenMetricsStorage(
 	}
 
 	storage, err := openMetricsFile(ctx, path, busyTimeout)
+	if errors.Is(err, errMetricsFileUnusable) {
+		runtimecontext.Logger(ctx).Warn(
+			"metrics.db cannot be migrated or fails its check, "+
+				"starting a new file",
+			"reason", "metrics_file_unusable",
+			"stale_file", path+metricsStaleSuffix,
+			"err", err,
+		)
+
+		return startNewMetricsFile(ctx, cfg, path, busyTimeout)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +92,16 @@ func OpenMetricsStorage(
 		return nil, ctxerrors.Wrap(err, "close the mismatched metrics sqlite")
 	}
 
+	return startNewMetricsFile(ctx, cfg, path, busyTimeout)
+}
+
+// startNewMetricsFile moves the closed file at path aside and opens a new one.
+func startNewMetricsFile(
+	ctx context.Context,
+	cfg Config,
+	path string,
+	busyTimeout int64,
+) (*MetricsStorage, error) {
 	if err := retireMetricsFile(path); err != nil {
 		return nil, err
 	}
@@ -194,12 +218,17 @@ func openMetricsFile(
 		&migrations.MetricsFS,
 	); err != nil {
 		return nil, closeAfterOpenFailure(
-			ctx, sqlDB, ctxerrors.Wrap(err, "migrate metrics sqlite"),
+			ctx, sqlDB, errors.Join(
+				errMetricsFileUnusable,
+				ctxerrors.Wrap(err, "migrate metrics sqlite"),
+			),
 		)
 	}
 
 	if err := verifySQLiteIntegrity(ctx, sqlDB); err != nil {
-		return nil, closeAfterOpenFailure(ctx, sqlDB, err)
+		return nil, closeAfterOpenFailure(
+			ctx, sqlDB, errors.Join(errMetricsFileUnusable, err),
+		)
 	}
 
 	return &MetricsStorage{

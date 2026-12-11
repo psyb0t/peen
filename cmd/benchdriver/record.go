@@ -99,6 +99,7 @@ func sampleMemory(
 	path string,
 	interval time.Duration,
 	controllerPID func() int,
+	binary string,
 ) {
 	logger := ctxscope.GetLogger(ctx)
 
@@ -127,7 +128,7 @@ func sampleMemory(
 		case <-ticker.C:
 		}
 
-		sample, err := takeSample(controllerPID())
+		sample, err := takeSample(controllerPID(), binary)
 		if err != nil {
 			logger.Debug("memory sample skipped", "err", err)
 
@@ -140,7 +141,7 @@ func sampleMemory(
 	}
 }
 
-func takeSample(controller int) (memorySample, error) {
+func takeSample(controller int, binary string) (memorySample, error) {
 	sample := memorySample{Time: time.Now().UTC()}
 
 	if controller == 0 {
@@ -153,7 +154,7 @@ func takeSample(controller int) (memorySample, error) {
 	}
 
 	tree := append(
-		[]processInfo{{PID: controller}},
+		[]processInfo{controllerProcess(processes, controller)},
 		descendants(processes, controller)...,
 	)
 
@@ -178,12 +179,25 @@ func takeSample(controller int) (memorySample, error) {
 		switch {
 		case process.PID == controller:
 			sample.Controller = resident
-		case isWorker(process.Args):
+		case isWorker(process.Args, binary):
 			sample.Workers += resident
 		}
 	}
 
 	return sample, nil
+}
+
+// controllerProcess returns the controller's entry from the process table, so
+// its command is known. A controller missing from the table, which means it
+// just exited, is returned with its PID only.
+func controllerProcess(processes []processInfo, controller int) processInfo {
+	for _, process := range processes {
+		if process.PID == controller {
+			return process
+		}
+	}
+
+	return processInfo{PID: controller}
 }
 
 // storedFrame is one feed frame written to a frames file, in the shape of a

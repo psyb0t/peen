@@ -2,15 +2,11 @@ package mcptools
 
 import (
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/psyb0t/elelem/mcp"
+	"github.com/psyb0t/peen/internal/pkg/publicerror"
 )
-
-// errorLocationMarker starts the source locations ctxerrors appends, which
-// a status message leaves out.
-const errorLocationMarker = " ["
 
 // Status is what a session's worker knows about one configured server.
 type Status struct {
@@ -92,12 +88,7 @@ func (s Status) clone() Status {
 
 // errorMessage is err's text without the source locations.
 func errorMessage(err error) string {
-	message := err.Error()
-	if cut := strings.Index(message, errorLocationMarker); cut > 0 {
-		message = message[:cut]
-	}
-
-	return strings.TrimSpace(message)
+	return publicerror.Text(err.Error())
 }
 
 // readyStatus describes a running server from what it said when it

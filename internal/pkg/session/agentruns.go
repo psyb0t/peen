@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/db/repositories"
 )
@@ -630,10 +631,20 @@ func (s *Store) OpenAgentRunQuestions(
 			[]byte(event.PayloadJSON),
 			&payload,
 		); err != nil {
-			return nil, ctxerrors.Wrap(
-				errors.Join(commerr.ErrParseFailed, err),
-				"decode agent run question",
+			// A worker can store any JSON as a question. One run that
+			// asked something unreadable must not hide the other runs'
+			// questions, so it is left out and reported.
+			ctxscope.GetLogger(ctx).Warn(
+				"agent run question left out",
+				"reason", "question_payload_undecodable",
+				"session_id", sessionID.String(),
+				"agent_run_id", event.AgentRunID.String(),
+				"err", err,
 			)
+
+			delete(questions, event.AgentRunID)
+
+			continue
 		}
 
 		// Events come oldest first, so a later open question replaces an

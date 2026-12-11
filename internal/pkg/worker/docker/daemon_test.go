@@ -379,10 +379,28 @@ func TestDaemonClientSplitsAPullReferenceIntoItsQuery(t *testing.T) {
 			wantTag:       "sha256:abc",
 		},
 		{
-			name:          "no tag at all",
+			name:          "no tag at all pulls latest, not every tag",
 			reference:     "psyb0t/peen",
 			wantFromImage: "psyb0t/peen",
-			wantTag:       "",
+			wantTag:       "latest",
+		},
+		{
+			name:          "registry port and no tag pulls latest",
+			reference:     "registry.local:5000/peen",
+			wantFromImage: "registry.local:5000/peen",
+			wantTag:       "latest",
+		},
+		{
+			name:          "registry port and a tag",
+			reference:     "registry.local:5000/peen:v1",
+			wantFromImage: "registry.local:5000/peen",
+			wantTag:       "v1",
+		},
+		{
+			name:          "registry port and a digest",
+			reference:     "registry.local:5000/peen@sha256:abc",
+			wantFromImage: "registry.local:5000/peen",
+			wantTag:       "sha256:abc",
 		},
 	}
 

@@ -35,9 +35,10 @@ type Options struct {
 	Clock func() time.Time
 	NewID func() uuid.UUID
 
-	// MaxStoredMessageBytes bounds one message row of any role. An assistant
-	// or tool message has no caller-facing size limit, so without this a
-	// single tool result could grow the transcript without bound. Zero takes
+	// MaxStoredMessageBytes bounds the content of one message of any role. An
+	// assistant or tool message has no caller-facing size limit, so without
+	// this a single tool result could grow the transcript without bound. Its
+	// thinking, tool calls, and provider reasoning are not counted. Zero takes
 	// the package default.
 	MaxStoredMessageBytes int
 
@@ -47,17 +48,23 @@ type Options struct {
 
 // OpenSessionOptions supplies immutable session attribution on creation.
 type OpenSessionOptions struct {
-	RootAgent string
-	ModelID   string
+	RootAgent string `json:"rootAgent"`
+	ModelID   string `json:"modelId"`
 
 	// AgentSpace selects the space for a new workspace session. An existing
 	// session accepts an empty name or its own, otherwise it returns an
 	// AgentSpaceConflictError.
-	AgentSpace string
+	AgentSpace string `json:"agentSpace"`
 
 	// DefaultAgentSpace is the agent space a workspace's first session takes
 	// when AgentSpace is empty.
-	DefaultAgentSpace string
+	DefaultAgentSpace string `json:"defaultAgentSpace"`
+
+	// BeforeCreate runs inside the open's transaction only when no session
+	// exists for the workspace. An error refuses the open and creates no row.
+	// It is controller-only: these options also cross the worker protocol as
+	// JSON, which carries no function, so a worker's open never runs it.
+	BeforeCreate func() error `json:"-"`
 }
 
 // OpenSessionResult is a resolved session and whether this call created it.
@@ -109,6 +116,10 @@ type MessageInput struct {
 	// images_json value. It is used when Images is empty, for a message whose
 	// images were stored when it was accepted.
 	StoredImagesJSON string `json:"storedImagesJson,omitempty"`
+	// NoticeIDs are the pending session notices this message delivers. The
+	// checkpoint that stores the message marks them delivered in the same
+	// transaction, and fails if one is not pending.
+	NoticeIDs []uuid.UUID `json:"noticeIds,omitempty"`
 }
 
 // EventInput describes one exact internal or protocol event.
@@ -614,10 +625,11 @@ type FinalizeModelCallInput struct {
 
 // ListModelRunsOptions controls a bounded session-local model-run page.
 type ListModelRunsOptions struct {
-	Limit  int
-	Offset int
-	Stage  *models.ModelRunStage
-	State  *models.ModelRunState
+	Limit      int
+	Offset     int
+	Stage      *models.ModelRunStage
+	State      *models.ModelRunState
+	AgentRunID *uuid.UUID
 }
 
 // ModelRunPage is one complete model-run page.

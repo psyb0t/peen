@@ -1,6 +1,6 @@
-// Package db opens Peen's SQLite database, applies its embedded migrations,
-// and wires the generated gorm/gen repositories. Business code uses the typed
-// repository layer rather than a raw database handle.
+// Package db opens Peen's SQLite database and applies its embedded migrations.
+// Business code builds the typed gorm/gen repositories from the handle's GORM
+// database and uses them rather than a raw database handle.
 package db
 
 import (
@@ -24,7 +24,7 @@ type Config struct {
 	ContentBlobs contentblob.Store
 }
 
-// Handle owns an open SQLite connection and its generated GORM query surface.
+// Handle owns an open SQLite connection and its GORM database.
 type Handle struct {
 	GormDB *gorm.DB
 	sqlDB  *sql.DB

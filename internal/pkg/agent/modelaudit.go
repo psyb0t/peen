@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,11 @@ type modelAuditRecorder struct {
 	mu          sync.Mutex
 	activeRound int64
 	calls       map[int64]*modelAuditCall
+	// finalized sums the usage of every round already closed, and
+	// roundCosts holds what each of them cost. The run totals are built from
+	// these, so a round's price never depends on usage summed over rounds.
+	finalized  elelem.Usage
+	roundCosts []modelAuditCost
 }
 
 type modelAuditCall struct {
@@ -411,8 +417,22 @@ func (r *modelAuditRecorder) onRoundEnd(
 
 	call.finished = true
 	r.activeRound = -1
+	r.noteFinalizedRound(event.Usage, input)
 
 	return nil
+}
+
+// noteFinalizedRound adds one closed round to the run's totals.
+func (r *modelAuditRecorder) noteFinalizedRound(
+	usage elelem.Usage,
+	input session.FinalizeModelCallInput,
+) {
+	r.finalized = addModelAuditUsage(r.finalized, usage)
+	r.roundCosts = append(r.roundCosts, modelAuditCost{
+		response: input.ResponseCostAmount,
+		retry:    input.RetryCostAmount,
+		known:    input.CostKnown,
+	})
 }
 
 // finish closes any active round and the logical model run after Request.Run
@@ -427,15 +447,15 @@ func (r *modelAuditRecorder) finish(
 
 	runState, callState, classification := modelAuditOutcome(runErr)
 
-	if err := r.finalizeActiveRound(
+	// A failed call write must not leave the run row running, so the run is
+	// finalized whether or not the active round could be closed.
+	roundErr := r.finalizeActiveRound(
 		ctx,
 		response,
 		runErr,
 		callState,
 		classification,
-	); err != nil {
-		return err
-	}
+	)
 
 	input, err := r.modelRunFinalizeInput(
 		runState,
@@ -444,7 +464,7 @@ func (r *modelAuditRecorder) finish(
 		runErr,
 	)
 	if err != nil {
-		return err
+		return errors.Join(roundErr, err)
 	}
 
 	if _, err := r.store.FinalizeModelRun(
@@ -453,10 +473,11 @@ func (r *modelAuditRecorder) finish(
 		r.run.ID,
 		input,
 	); err != nil {
-		return ctxerrors.Wrap(err, "finalize model audit run")
+		return errors.Join(roundErr, ctxerrors.Wrap(
+			err, "finalize model audit run"))
 	}
 
-	return nil
+	return roundErr
 }
 
 func (r *modelAuditRecorder) finalizeActiveRound(
@@ -479,9 +500,11 @@ func (r *modelAuditRecorder) finalizeActiveRound(
 		return nil
 	}
 
+	// The response carries the usage of the whole run. The interrupted round
+	// is what the closed rounds leave of it.
 	usage := elelem.Usage{}
 	if response != nil {
-		usage = response.Usage
+		usage = subtractModelAuditUsage(response.Usage, r.finalized)
 	}
 
 	input, err := r.modelCallFinalizeInput(
@@ -508,7 +531,68 @@ func (r *modelAuditRecorder) finalizeActiveRound(
 
 	call.finished = true
 
+	r.noteFinalizedRound(usage, input)
+
 	return nil
+}
+
+// addModelAuditUsage sums the token and retry counts of two usages.
+func addModelAuditUsage(total, part elelem.Usage) elelem.Usage {
+	total.Prompt += part.Prompt
+	total.Completion += part.Completion
+	total.Total += part.Total
+	total.Reasoning += part.Reasoning
+	total.CacheRead += part.CacheRead
+	total.CacheWrite += part.CacheWrite
+	total.CacheWriteLongTTL += part.CacheWriteLongTTL
+	total.Retry.TotalAttempts += part.Retry.TotalAttempts
+	total.Retry.WastedPromptTokens += part.Retry.WastedPromptTokens
+	total.Retry.WastedCompletionTokens += part.Retry.WastedCompletionTokens
+	total.Retry.WastedTotalTokens += part.Retry.WastedTotalTokens
+	total.Retry.FailedAttempts = append(
+		slices.Clone(total.Retry.FailedAttempts),
+		part.Retry.FailedAttempts...,
+	)
+
+	return total
+}
+
+// subtractModelAuditUsage removes the counts of part from a run's usage and
+// keeps the model and finish reason the run reported. A count never goes
+// below zero. The failed attempts of part come first in a run's list, so they
+// are the ones dropped.
+func subtractModelAuditUsage(total, part elelem.Usage) elelem.Usage {
+	total.Prompt = max(total.Prompt-part.Prompt, 0)
+	total.Completion = max(total.Completion-part.Completion, 0)
+	total.Total = max(total.Total-part.Total, 0)
+	total.Reasoning = max(total.Reasoning-part.Reasoning, 0)
+	total.CacheRead = max(total.CacheRead-part.CacheRead, 0)
+	total.CacheWrite = max(total.CacheWrite-part.CacheWrite, 0)
+	total.CacheWriteLongTTL = max(
+		total.CacheWriteLongTTL-part.CacheWriteLongTTL, 0,
+	)
+	total.Retry.TotalAttempts = max(
+		total.Retry.TotalAttempts-part.Retry.TotalAttempts, 0,
+	)
+	total.Retry.WastedPromptTokens = max(
+		total.Retry.WastedPromptTokens-part.Retry.WastedPromptTokens, 0,
+	)
+	total.Retry.WastedCompletionTokens = max(
+		total.Retry.WastedCompletionTokens-part.Retry.WastedCompletionTokens,
+		0,
+	)
+	total.Retry.WastedTotalTokens = max(
+		total.Retry.WastedTotalTokens-part.Retry.WastedTotalTokens, 0,
+	)
+
+	skipped := min(
+		len(part.Retry.FailedAttempts), len(total.Retry.FailedAttempts),
+	)
+	total.Retry.FailedAttempts = slices.Clone(
+		total.Retry.FailedAttempts[skipped:],
+	)
+
+	return total
 }
 
 func (r *modelAuditRecorder) activeCall() (*modelAuditCall, error) {
@@ -685,7 +769,7 @@ func (r *modelAuditRecorder) modelRunResponsePayloads(
 		return modelRunResponsePayloads{}, err
 	}
 
-	costs, err := modelAuditCosts(r.model, response.Usage)
+	costs, err := r.runCosts(response.Usage)
 	if err != nil {
 		return modelRunResponsePayloads{}, err
 	}
@@ -695,6 +779,51 @@ func (r *modelAuditRecorder) modelRunResponsePayloads(
 		injectionsJSON: injectionsJSON,
 		usageJSON:      usageJSON,
 		costs:          costs,
+	}, nil
+}
+
+// runCosts prices the run as the sum of what its rounds cost. A round is
+// priced alone because the long-context rate depends on one call's prompt
+// size, and the usage summed over rounds is not one call. A run with no closed
+// round is priced from its own usage.
+func (r *modelAuditRecorder) runCosts(
+	usage elelem.Usage,
+) (modelAuditCost, error) {
+	if len(r.roundCosts) == 0 {
+		return modelAuditCosts(r.model, usage)
+	}
+
+	responses := make([]string, 0, len(r.roundCosts))
+	retries := make([]string, 0, len(r.roundCosts))
+	known := false
+
+	for _, cost := range r.roundCosts {
+		responses = append(responses, cost.response)
+		retries = append(retries, cost.retry)
+		known = known || cost.known
+	}
+
+	if !known {
+		return modelAuditCost{}, nil
+	}
+
+	response, err := sumModelCostAmounts(responses...)
+	if err != nil {
+		return modelAuditCost{}, ctxerrors.Wrap(err, "sum model response cost")
+	}
+
+	retry, err := sumModelCostAmounts(retries...)
+	if err != nil {
+		return modelAuditCost{}, ctxerrors.Wrap(err, "sum model retry cost")
+	}
+
+	billed, err := sumModelCostAmounts(response, retry)
+	if err != nil {
+		return modelAuditCost{}, ctxerrors.Wrap(err, "sum model billed cost")
+	}
+
+	return modelAuditCost{
+		response: response, retry: retry, billed: billed, known: true,
 	}, nil
 }
 

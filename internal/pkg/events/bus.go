@@ -56,9 +56,11 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// Bus is the one path from "something happened" to "the agent knows". It is
-// session-scoped and bounded: publishing never blocks the publisher, because a
-// finishing process must not stall on a session nobody is draining.
+// Bus is an in-memory, session-scoped mirror of the notices the session store
+// holds, plus a live fan-out to subscribers. It is bounded: publishing never
+// blocks the publisher, because a finishing process must not stall on a session
+// nobody is reading. The store is the source of truth; the runtime reads
+// notices from it and acknowledges them here with Discard.
 type Bus struct {
 	options Options
 	metrics *metrics.Metrics
@@ -103,8 +105,8 @@ func (b *Bus) EventLimits() Limits {
 // rule, because Peen's own producers publish reserved types through here. The
 // HTTP boundary applies ValidateExternalType before calling this.
 //
-// A full queue drops its oldest event and counts the drop. A subscriber that is
-// not reading is skipped rather than waited on.
+// A full queue drops its oldest event and counts the drop in the event-drop
+// metric. A subscriber that is not reading is skipped rather than waited on.
 func (b *Bus) Publish(notice Notice) (Notice, error) {
 	return b.publish(b.scopelessContext, notice)
 }
@@ -225,7 +227,7 @@ func (b *Bus) enqueue(notice Notice) {
 
 // fanOut delivers to live subscribers without blocking. A subscriber whose
 // buffer is full misses this event rather than stalling the publisher; the
-// durable queue is what guarantees delivery.
+// session store holds the durable copy that guarantees delivery.
 func (b *Bus) fanOut(notice Notice) {
 	for _, channel := range b.subscribers[notice.SessionID] {
 		select {
@@ -237,8 +239,9 @@ func (b *Bus) fanOut(notice Notice) {
 }
 
 // Drain removes and returns everything pending for one session, plus how many
-// were dropped since the previous drain. This is what a turn calls at a tool
-// boundary to build one coalesced message.
+// were dropped since the previous drain. Production code does not call it: it
+// reads notices from the session store and acknowledges them with Discard.
+// It stays as a helper for tests.
 func (b *Bus) Drain(sessionID uuid.UUID) Batch {
 	b.mutex.Lock()
 	defer b.mutex.Unlock()
@@ -255,9 +258,9 @@ func (b *Bus) Drain(sessionID uuid.UUID) Batch {
 	return batch
 }
 
-// Peek returns what is waiting for one session WITHOUT consuming it, so an
-// operator reading the queue over HTTP does not steal events the agent has not
-// been told about yet. Only Drain consumes.
+// Peek returns what is waiting for one session WITHOUT consuming it. Production
+// code does not call it; it stays as a helper for tests. Only Drain and
+// Discard consume.
 func (b *Bus) Peek(sessionID uuid.UUID) Batch {
 	b.mutex.Lock()
 	defer b.mutex.Unlock()

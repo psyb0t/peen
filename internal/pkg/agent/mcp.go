@@ -13,6 +13,7 @@ import (
 const (
 	mcpImageNotShownFormat  = "[image %d of %d not shown: %s]"
 	mcpNoteSeparator        = "\n"
+	mcpReasonErrorResult    = "the call returned an error"
 	mcpReasonNoImageInput   = "the model does not take image input"
 	mcpReasonTooManyImages  = "it is over PEEN_MAX_IMAGES_PER_MESSAGE"
 	mcpReasonImageTooLarge  = "it is larger than PEEN_MAX_IMAGE_BYTES"
@@ -128,7 +129,7 @@ func (r *Runtime) mcpShowResult(
 	result elelem.ToolResult,
 	asked int64,
 ) (elelem.ToolResult, error) {
-	shown, notes := r.mcpResultImages(ctx, name, result.Images)
+	shown, notes := r.mcpResultImages(ctx, name, result.Images, result.IsError)
 	result.Images = nil
 	// Resource links ride in elelem's metadata. The text already names each
 	// link, and a tool result's metadata carries Peen's own keys only.
@@ -144,7 +145,7 @@ func (r *Runtime) mcpShowResult(
 		)
 	}
 
-	if len(shown) == 0 || result.IsError {
+	if len(shown) == 0 {
 		return result, nil
 	}
 
@@ -153,11 +154,12 @@ func (r *Runtime) mcpShowResult(
 
 // mcpResultImages picks the images a result shows the model, at most
 // PEEN_MAX_IMAGES_PER_MESSAGE, and says for every other image why it is not
-// shown. Nothing is dropped silently.
+// shown. An error result shows none. Nothing is dropped silently.
 func (r *Runtime) mcpResultImages(
 	ctx context.Context,
 	tool string,
 	images []elelem.ImageSource,
+	isError bool,
 ) ([]toolImage, []string) {
 	notes := make([]string, 0)
 	shown := make([]toolImage, 0, len(images))
@@ -166,6 +168,8 @@ func (r *Runtime) mcpResultImages(
 		reason := ""
 
 		switch {
+		case isError:
+			reason = mcpReasonErrorResult
 		case !imageInputAllowed(ctx):
 			reason = mcpReasonNoImageInput
 		case len(image.Data) > r.maxImageBytes:

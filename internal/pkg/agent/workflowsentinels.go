@@ -10,7 +10,7 @@ import (
 // The type names go-workflows records for the errors below. It keeps only an
 // error's text and the name of its Go type when a failure crosses the
 // workflow history, so the name is how a failure is recognized afterwards.
-// workflowsentinels_test.go checks each against the real type.
+// turnlimits_test.go checks each against the real type.
 const (
 	workflowErrorTypeRoundLimit      = "roundLimitError"
 	workflowErrorTypeTokenLimit      = "tokenLimitError"

@@ -57,6 +57,9 @@ type Options struct {
 type Launcher struct {
 	binaryPath  string
 	environment []string
+
+	// terminateGrace is how long Stop waits after SIGTERM before SIGKILL.
+	terminateGrace time.Duration
 }
 
 // New resolves the binary a control worker runs.
@@ -84,7 +87,8 @@ func New(options Options) (*Launcher, error) {
 	// is readable by the agent it hosts. The API token, the state directory,
 	// and the Docker authority stay with the controller.
 	return &Launcher{
-		binaryPath: binaryPath,
+		binaryPath:     binaryPath,
+		terminateGrace: terminateGrace,
 		environment: peenconfig.ControlWorkerEnvironment(
 			environment,
 			options.ProviderCredentialKeys,
@@ -121,6 +125,11 @@ func (l *Launcher) Launch(
 	if err != nil {
 		return nil, err
 	}
+
+	// exec.Cmd does not close a caller-supplied file. The child holds its own
+	// copy once it started, and on a failed launch the document must not
+	// linger in the pipe, so the parent's read end closes on every path.
+	defer closeDocumentReader(ctx, stdin)
 
 	// The worker outlives this call, so it is deliberately not bound to the
 	// launch context: CommandContext would kill it the moment the caller's
@@ -173,7 +182,7 @@ func (l *Launcher) Launch(
 		"pid", command.Process.Pid,
 	)
 
-	return newProcess(command), nil
+	return newProcess(command, l.terminateGrace), nil
 }
 
 // startWorkerLogRelay hands the worker's output to this process's logger.
@@ -211,6 +220,17 @@ func startWorkerLogRelay(
 	}()
 }
 
+// closeDocumentReader releases the parent's copy of the launch document pipe's
+// read end.
+func closeDocumentReader(ctx context.Context, reader *os.File) {
+	if err := reader.Close(); err != nil {
+		ctxscope.GetLogger(ctx).Debug(
+			"closing the worker launch pipe reader failed",
+			"err", err,
+		)
+	}
+}
+
 // closeWorkerPipe releases both ends of the output pipe when the worker never
 // started, so a failed launch does not leak descriptors.
 func closeWorkerPipe(reader, writer *os.File) {
@@ -244,14 +264,15 @@ func documentReader(document []byte) (*os.File, error) {
 // process is one running control worker.
 type process struct {
 	command *exec.Cmd
+	grace   time.Duration
 
 	waitOnce sync.Once
 	waitErr  error
 	exitCode int
 }
 
-func newProcess(command *exec.Cmd) *process {
-	return &process{command: command}
+func newProcess(command *exec.Cmd, grace time.Duration) *process {
+	return &process{command: command, grace: grace}
 }
 
 // Describe reports the worker's operating system identity.
@@ -263,9 +284,10 @@ func (p *process) Describe() worker.Descriptor {
 	return worker.Descriptor{ProcessID: p.command.Process.Pid}
 }
 
-// Stop signals the worker's process group, then kills it if the grace period
-// passes. Signalling the group rather than the process reaches the commands
-// the worker started.
+// Stop signals the worker's process group, then kills the group if the grace
+// period passes. Signalling the group rather than the process reaches the
+// commands the worker started. Once the worker itself has exited, the group is
+// killed too, so a command that ignored the signal does not outlive it.
 func (p *process) Stop(ctx context.Context) error {
 	if p.command.Process == nil {
 		return nil
@@ -283,12 +305,11 @@ func (p *process) Stop(ctx context.Context) error {
 		p.wait()
 	}()
 
-	grace := time.NewTimer(terminateGrace)
+	grace := time.NewTimer(p.grace)
 	defer grace.Stop()
 
 	select {
 	case <-exited:
-		return nil
 	case <-ctx.Done():
 	case <-grace.C:
 	}

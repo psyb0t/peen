@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/peen/internal/pkg/db"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/metrics"
@@ -101,6 +102,51 @@ func TestCloseWritesWhatIsQueued(t *testing.T) {
 	assert.Equal(t, int64(3), row.CacheReadTokens)
 	assert.Equal(t, int64(2), row.CacheWriteTokens)
 	assert.Equal(t, int64(1), row.Retries)
+}
+
+// The controller cancels its service context when shutdown starts, before it
+// stops the workers whose last observations are still arriving. Only Close
+// ends the writer, so those observations are written, not silently lost.
+func TestObservationsAddedAfterTheParentContextEndsAreWritten(t *testing.T) {
+	t.Parallel()
+
+	directory := t.TempDir()
+	parent, cancel := context.WithCancel(context.Background())
+
+	store, err := Start(parent, Options{
+		Storage:   openStorage(t, directory),
+		Retention: testRetention,
+	})
+	require.NoError(t, err)
+
+	store.Add(metrics.Observation{
+		Kind: metrics.KindTool, At: time.Now(), Name: testToolName,
+		Outcome: metrics.OutcomeSuccess,
+	})
+
+	cancel()
+
+	// The writer keeps running after the parent context ends, so the
+	// observation added next is written rather than left in the queue.
+	assert.Never(t, func() bool {
+		select {
+		case <-store.done:
+			return true
+		default:
+			return false
+		}
+	}, 200*time.Millisecond, 10*time.Millisecond)
+
+	store.Add(metrics.Observation{
+		Kind: metrics.KindTool, At: time.Now(), Name: testToolName,
+		Outcome: metrics.OutcomeError,
+	})
+	require.NoError(t, store.Close())
+
+	rows := readRows(t, directory)
+	require.Len(t, rows, 2)
+	assert.Equal(t, metrics.OutcomeSuccess, rows[0].Outcome)
+	assert.Equal(t, metrics.OutcomeError, rows[1].Outcome)
 }
 
 func TestBatchesBiggerThanOneWriteAllLand(t *testing.T) {
@@ -213,4 +259,38 @@ func TestStartNeedsStorage(t *testing.T) {
 	_, err := Start(context.Background(), Options{})
 
 	require.Error(t, err)
+}
+
+// Without a positive retention the prune cutoff is now or later, which would
+// delete every stored observation at startup and every hour after.
+func TestStartRefusesANonPositiveRetention(t *testing.T) {
+	t.Parallel()
+
+	for _, retention := range []time.Duration{0, -time.Hour} {
+		directory := t.TempDir()
+
+		first, err := Start(context.Background(), Options{
+			Storage:   openStorage(t, directory),
+			Retention: testRetention,
+		})
+		require.NoError(t, err)
+
+		first.Add(metrics.Observation{
+			Kind: metrics.KindTool,
+			At:   time.Now(),
+			Name: testToolName,
+		})
+		require.NoError(t, first.Close())
+
+		second, err := Start(context.Background(), Options{
+			Storage:   openStorage(t, directory),
+			Retention: retention,
+		})
+		if second != nil {
+			require.NoError(t, second.Close())
+		}
+
+		require.ErrorIs(t, err, commerr.ErrValidationFailed, "%s", retention)
+		assert.Len(t, readRows(t, directory), 1)
+	}
 }

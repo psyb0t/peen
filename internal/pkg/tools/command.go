@@ -80,7 +80,7 @@ func (e *JobExecutor) RunCommand(
 		}
 	}
 
-	e.logJobStarted(ctx, job, input.Background)
+	e.logJobReturned(ctx, job, input.Background)
 
 	return e.jobRunOutput(job, input.Background), nil
 }
@@ -131,15 +131,24 @@ func (e *JobExecutor) stopForegroundCommand(
 // completion reaches the session as an event. Caller cancellation leaves the
 // job's foreground ownership intact for its caller to settle.
 func waitForJob(ctx context.Context, job *Job, bound time.Duration) {
+	if !waitUntilDone(ctx, job, bound) && ctx.Err() == nil {
+		job.Release()
+	}
+}
+
+// waitUntilDone blocks until job leaves the running state, bound elapses, or
+// ctx ends. It reports whether the job finished, and never changes who owns
+// the job's completion, so a caller that did not start the job can wait on it
+// without taking the starter's foreground wait away.
+func waitUntilDone(ctx context.Context, job *Job, bound time.Duration) bool {
 	waitCtx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
 	select {
 	case <-job.Done():
+		return true
 	case <-waitCtx.Done():
-		if ctx.Err() == nil {
-			job.Release()
-		}
+		return false
 	}
 }
 
@@ -279,9 +288,11 @@ func validateEnvKey(key string) error {
 	return nil
 }
 
-// logJobStarted emits the one metadata line this call is allowed: never the
-// command text, its output, or any environment key or value.
-func (e *JobExecutor) logJobStarted(
+// logJobReturned emits the one metadata line this call is allowed when
+// runCommand returns, for a finished job, a background job, and one still
+// running after the wait: never the command text, its output, or any
+// environment key or value.
+func (e *JobExecutor) logJobReturned(
 	ctx context.Context,
 	job *Job,
 	background bool,
@@ -289,7 +300,7 @@ func (e *JobExecutor) logJobStarted(
 	snapshot := job.Snapshot()
 
 	runtimecontext.Logger(ctx).Info(
-		"runCommand finished",
+		"runCommand returned",
 		"job_id", snapshot.ID,
 		"pid", snapshot.PID,
 		"directory", snapshot.Directory,

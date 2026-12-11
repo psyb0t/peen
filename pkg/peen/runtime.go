@@ -43,6 +43,7 @@ type Runtime struct {
 	handle         *db.Handle
 	closeGate      chan struct{}
 	closed         atomic.Bool
+	stateClosed    atomic.Bool
 	store          *session.Store
 	options        Options
 	temporaryState string
@@ -135,12 +136,8 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return nil
 	}
 
-	if err := r.shutdown(ctx); err != nil {
-		return ctxerrors.Wrap(err, "shut down embedded runtime")
-	}
-
-	if err := r.handle.Close(); err != nil {
-		return ctxerrors.Wrap(err, "close embedded state")
+	if err := r.closeState(ctx); err != nil {
+		return err
 	}
 
 	if err := removeTemporaryState(r.temporaryState); err != nil {
@@ -153,6 +150,27 @@ func (r *Runtime) Close(ctx context.Context) error {
 
 	r.eventHub.close()
 	r.closed.Store(true)
+
+	return nil
+}
+
+// closeState shuts the runtime down and closes SQLite. Once SQLite is closed,
+// a retried Close skips it: shutdown reads the database, which no longer
+// exists, and only the cleanup after it remains.
+func (r *Runtime) closeState(ctx context.Context) error {
+	if r.stateClosed.Load() {
+		return nil
+	}
+
+	if err := r.shutdown(ctx); err != nil {
+		return ctxerrors.Wrap(err, "shut down embedded runtime")
+	}
+
+	if err := r.handle.Close(); err != nil {
+		return ctxerrors.Wrap(err, "close embedded state")
+	}
+
+	r.stateClosed.Store(true)
 
 	return nil
 }

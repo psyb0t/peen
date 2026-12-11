@@ -120,12 +120,16 @@ func descendants(processes []processInfo, root int) []processInfo {
 	return found
 }
 
-// workers returns the Peen worker processes under the controller.
-func workers(processes []processInfo, controller int) []processInfo {
+// workers returns the worker processes of the binary under the controller.
+func workers(
+	processes []processInfo,
+	controller int,
+	binary string,
+) []processInfo {
 	found := []processInfo{}
 
 	for _, process := range descendants(processes, controller) {
-		if !isWorker(process.Args) {
+		if !isWorker(process.Args, binary) {
 			continue
 		}
 
@@ -135,9 +139,11 @@ func workers(processes []processInfo, controller int) []processInfo {
 	return found
 }
 
-func isWorker(args []string) bool {
+// isWorker reports whether args are those of a `worker` process of the
+// binary the driver started, named by its base name.
+func isWorker(args []string, binary string) bool {
 	return len(args) > 1 &&
-		filepath.Base(args[0]) == filepath.Base(defaultPeenBinary) &&
+		filepath.Base(args[0]) == filepath.Base(binary) &&
 		args[1] == workerCommand
 }
 

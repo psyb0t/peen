@@ -30,6 +30,55 @@ func (s *openingAdmissionFailureStore) AcquireTurn(
 		"injected turn admission refusal")
 }
 
+// A turn whose opening session.events frame cannot be delivered has already
+// taken the session's lease. It must end failed rather than stay running,
+// or the session reports busy to every later message.
+func TestRuntimeOpeningEventFailureFinalizesTheTurn(t *testing.T) {
+	t.Parallel()
+	driver := elelemtest.NewScriptedDriver(elelemtest.Text("continued"))
+	fixture := newRuntimeFixture(t, driver)
+	opened, err := fixture.store.OpenWorkspace(t.Context(), fixture.workspace,
+		session.OpenSessionOptions{
+			RootAgent: runtimeTestAgentName, ModelID: runtimeTestModelReference,
+		})
+	require.NoError(t, err)
+	sessionID := opened.Session.ID
+	_, err = fixture.runtime.PublishEvent(t.Context(), events.Notice{
+		SessionID: sessionID, Type: "app.ready", Source: "example",
+		Summary: "opening report", Delivery: events.DeliveryQueue,
+	})
+	require.NoError(t, err)
+
+	refusing := TurnRequest{
+		SessionID: &sessionID, RequestID: uuid.New(),
+		Workspace: fixture.workspace, Message: "continue",
+		OnEvent: func(event Event) error {
+			if event.Type == EventTypeSessionEvents {
+				return ctxerrors.Wrap(commerr.ErrFailed,
+					"injected sink refusal")
+			}
+
+			return nil
+		},
+	}
+	_, err = fixture.runtime.Run(t.Context(), refusing)
+	require.ErrorIs(t, err, commerr.ErrFailed)
+	assert.Zero(t, driver.Calls())
+	assert.False(t, fixture.store.IsActive(sessionID))
+
+	turn, err := fixture.store.GetTurnByRequest(t.Context(), sessionID,
+		refusing.RequestID)
+	require.NoError(t, err)
+	assert.NotEqual(t, models.TurnStateRunning, turn.State)
+
+	result, err := fixture.runtime.Run(t.Context(), TurnRequest{
+		SessionID: &sessionID, RequestID: uuid.New(),
+		Workspace: fixture.workspace, Message: "again",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "continued", result.Text)
+}
+
 func TestRuntimeAdmissionFailureRetainsOpeningNotices(t *testing.T) {
 	t.Parallel()
 	driver := elelemtest.NewScriptedDriver(elelemtest.Text("continued"))

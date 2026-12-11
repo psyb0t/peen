@@ -146,6 +146,10 @@ func startPeen(t *testing.T, config processConfig) *runningPeen {
 func launchPeen(t *testing.T, config processConfig) *runningPeen {
 	t.Helper()
 
+	if config.apiAddress == "" {
+		config.apiAddress, config.metricsAddress = reserveLoopbackAddressPair(t)
+	}
+
 	upstreams, err := json.Marshal([]map[string]string{{
 		executionFormsUpstreamNameKey: executionFormsUpstreamName,
 		executionFormsUpstreamTypeKey: executionFormsUpstreamProvider,
@@ -244,7 +248,7 @@ func awaitReady(t *testing.T, process *runningPeen) {
 	t.Helper()
 
 	deadline := time.Now().Add(executionFormsStartupTimeout)
-	client := &http.Client{Timeout: executionFormsPollInterval}
+	client := &http.Client{Timeout: executionFormsRequestTimeout}
 	for time.Now().Before(deadline) {
 		status, _, err := fetchURL(
 			t.Context(),
@@ -263,20 +267,39 @@ func awaitReady(t *testing.T, process *runningPeen) {
 		}
 	}
 
+	// The caller registers its stop only after this returns, so a controller
+	// that never became ready is killed here and not left running.
+	_ = process.command.Process.Kill()
+	process.stopped = true
+
 	require.Failf(t, "Peen did not become ready", "%s", process.output.String())
 }
 
-func reserveLoopbackAddress(t *testing.T) string {
+// reserveLoopbackAddressPair returns two distinct loopback addresses. Both
+// listeners stay open until both ports are known, because the kernel can hand
+// a just-closed port straight back to the next call.
+func reserveLoopbackAddressPair(t *testing.T) (string, string) {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(
+	first, err := (&net.ListenConfig{}).Listen(
 		t.Context(),
 		executionFormsNetworkTCP,
 		executionFormsLoopbackAddress,
 	)
 	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
 
-	return address
+	second, err := (&net.ListenConfig{}).Listen(
+		t.Context(),
+		executionFormsNetworkTCP,
+		executionFormsLoopbackAddress,
+	)
+	require.NoError(t, err)
+
+	firstAddress := first.Addr().String()
+	secondAddress := second.Addr().String()
+
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Close())
+
+	return firstAddress, secondAddress
 }

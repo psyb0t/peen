@@ -158,13 +158,13 @@ func TestMCPServerToolRunsAndItsStatusIsReported(t *testing.T) {
 	})
 
 	connection := openSessionConnection(t, workspace.sessionID)
-	requestsBefore := len(integrationInfra.ProviderRequests())
+	requestsBefore := providerRequestCount(mcpTestTask)
 	sendSessionMessage(t, connection, workspace.sessionID, mcpTestTask)
 	frames := readFramesUntilTurnCompleted(t, connection)
 
 	require.Len(t, framesOfType(frames, "mcp.status"), 1)
 
-	requests := providerRequestsSince(requestsBefore)
+	requests := providerRequestsSince(mcpTestTask, requestsBefore)
 	require.GreaterOrEqual(t, len(requests), 2)
 
 	echoed := false
@@ -239,12 +239,12 @@ func TestMCPServerInstructionsAndResourcesReachTheModel(t *testing.T) {
 	})
 
 	connection := openSessionConnection(t, workspace.sessionID)
-	requestsBefore := len(integrationInfra.ProviderRequests())
+	requestsBefore := providerRequestCount(mcpTestResourceTask)
 	sendSessionMessage(t, connection, workspace.sessionID,
 		mcpTestResourceTask)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(requestsBefore)
+	requests := providerRequestsSince(mcpTestResourceTask, requestsBefore)
 	require.NotEmpty(t, requests)
 
 	assert.True(t, providerMessagesWith(requests, "system",
@@ -272,12 +272,12 @@ func TestMCPPromptInvokedByTheUser(t *testing.T) {
 	sendSessionMessage(t, connection, workspace.sessionID, mcpTestPlainTask)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requestsBefore := len(integrationInfra.ProviderRequests())
+	requestsBefore := providerRequestCount("keep it short")
 	sendSessionMessage(t, connection, workspace.sessionID,
 		"/mcp:fixture:greet who=Ada\nkeep it short")
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(requestsBefore)
+	requests := providerRequestsSince("keep it short", requestsBefore)
 	require.NotEmpty(t, requests)
 	assert.True(t, providerMessagesWith(requests, "user",
 		`<mcpPrompt server="fixture" name="greet">`+"\n"+
@@ -306,7 +306,7 @@ func TestMCPServerQuestionIsAnsweredByTheUser(t *testing.T) {
 	})
 
 	connection := openSessionConnection(t, workspace.sessionID)
-	requestsBefore := len(integrationInfra.ProviderRequests())
+	requestsBefore := providerRequestCount(mcpTestAskTask)
 	sendSessionMessage(t, connection, workspace.sessionID, mcpTestAskTask)
 
 	question := readFramesUntilType(t, connection, "question.asked")
@@ -320,7 +320,7 @@ func TestMCPServerQuestionIsAnsweredByTheUser(t *testing.T) {
 	require.NotEmpty(t, answered)
 	assert.Contains(t, string(answered[0].Data), `"answered":true`)
 
-	requests := providerRequestsSince(requestsBefore)
+	requests := providerRequestsSince(mcpTestAskTask, requestsBefore)
 	assert.True(t, providerMessagesWith(requests, "tool",
 		`asked: {"action":"accept","content":{"name":"Ada"}}`),
 		"the server receives the checked answer")

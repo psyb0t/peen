@@ -54,6 +54,7 @@ func (c *fixtureClock) advance(delay time.Duration) {
 }
 
 type schedulerFixture struct {
+	handle      *db.Handle
 	clock       *fixtureClock
 	store       *cronstore.Store
 	turns       *session.Store
@@ -64,6 +65,7 @@ type schedulerFixture struct {
 	err         error
 	state       models.TurnState
 	outputError string
+	panicValue  any
 }
 
 func newSchedulerFixture(t *testing.T) *schedulerFixture {
@@ -97,7 +99,8 @@ func newSchedulerFixture(t *testing.T) *schedulerFixture {
 	require.NoError(t, err)
 
 	return &schedulerFixture{
-		clock: clock, store: store, turns: turns,
+		handle: handle,
+		clock:  clock, store: store, turns: turns,
 		sessions: sessions, workspace: workspace,
 		seen:  make(chan control.ConversationRequest, 10),
 		state: models.TurnStateCompleted,
@@ -124,6 +127,9 @@ func (f *schedulerFixture) Run(ctx context.Context,
 	input control.ConversationRequest,
 ) (*control.ConversationResult, error) {
 	f.seen <- input
+	if f.panicValue != nil {
+		panic(f.panicValue)
+	}
 	if f.err != nil {
 		return nil, f.err
 	}

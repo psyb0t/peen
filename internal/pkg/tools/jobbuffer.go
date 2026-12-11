@@ -111,13 +111,6 @@ func (b *jobBuffer) Tail(cursor, maxLines int) ([]string, int, int, int) {
 	return result, cursor + skipped + len(result), dropped, skipped
 }
 
-// All returns every currently buffered line and the total dropped count.
-func (b *jobBuffer) All() ([]string, int) {
-	lines, _, dropped := b.Read(0, 0)
-
-	return lines, dropped
-}
-
 // Stats reports how many lines are currently buffered and how many have
 // been dropped since the buffer was created.
 func (b *jobBuffer) Stats() (int, int) {

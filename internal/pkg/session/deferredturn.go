@@ -190,14 +190,8 @@ func (s *Store) validateDeferredTurnInput(
 		return ctxerrors.Wrap(err, "read deferred admission source")
 	}
 
-	if source.Kind != models.ExecutionKindRoot ||
-		source.State != models.ExecutionStateCompleted {
-		return ctxerrors.Wrap(commerr.ErrConflict,
-			"deferred admission source is unfinished")
-	}
-
-	if _, err := completedHookInboxWatermark(ctx, tx, source); err != nil {
-		return ctxerrors.Wrap(err, "validate deferred admission completion")
+	if err := validateDeferredSource(ctx, tx, source); err != nil {
+		return ctxerrors.Wrap(err, "validate deferred admission source")
 	}
 
 	return validateDeferredTurnWorker(ctx, tx, sessionID,

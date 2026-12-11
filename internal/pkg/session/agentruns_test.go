@@ -388,3 +388,39 @@ func agentRunIDs(items []*models.AgentRun) []uuid.UUID {
 
 	return ids
 }
+
+// A worker can store any valid JSON as a question. A payload that is not an
+// object with a question must not fail the listing for every other run.
+func TestOpenAgentRunQuestionsSkipsAnUndecodableQuestion(t *testing.T) {
+	ctx := context.Background()
+	store, handle := openTestStore(t)
+	t.Cleanup(func() { require.NoError(t, handle.Close()) })
+
+	session := newTestSession(ctx, t, store)
+	lease := startAgentRunTestTurn(ctx, t, store, session.ID)
+	broken := createAgentRunForTest(ctx, t, store, session.ID, lease.TurnID, 0)
+	asking := createAgentRunForTest(ctx, t, store, session.ID, lease.TurnID, 1)
+
+	for run, payload := range map[*models.AgentRun]string{
+		broken: `["not","an","object"]`,
+		asking: `{"question":"still readable?"}`,
+	} {
+		_, err := store.AppendAgentRunEvent(ctx, session.ID, run.ID,
+			AgentRunEventInput{
+				EventType: agentRunTestQuestion, PayloadJSON: payload,
+			})
+		require.NoError(t, err)
+	}
+
+	questions, err := store.OpenAgentRunQuestions(ctx, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t,
+		map[uuid.UUID]string{asking.ID: "still readable?"}, questions)
+
+	running := models.AgentRunStateRunning
+	page, err := store.ListAgentRuns(ctx, session.ID, ListAgentRunsOptions{
+		State: &running, IsWaiting: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{asking.ID}, agentRunIDs(page.Items))
+}

@@ -192,8 +192,9 @@ func syncDirectory(directory string) {
 	_ = handle.Sync()
 }
 
-// closeQuietly discards the close error because every caller is on a read path
-// that already reports the read result, where a failed close adds nothing.
+// closeQuietly discards the close error. Callers either read, so a failed
+// close adds nothing to the read result, or sync the data first, as
+// finishTemporaryFile does, so the close adds no unsynced data to lose.
 func closeQuietly(file *os.File) {
 	_ = file.Close()
 }

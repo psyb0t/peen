@@ -44,10 +44,12 @@ func (e *workflowExecution) run(
 		}
 
 		if len(result.Calls) == 0 && !result.Continue {
+			// A failed finish ends the execution as failed, like a failed
+			// round, so no resumable row is left behind an ended workflow.
 			saved, err := terminalWorkflowFinish(ctx, input, result, round)
 			if err != nil {
-				return result, ctxerrors.Wrap(err,
-					"finish phased tool workflow")
+				return finishFailedWorkflow(ctx, input, result,
+					ctxerrors.Wrap(err, "finish phased tool workflow"))
 			}
 
 			if !saved.Continue {

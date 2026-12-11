@@ -54,7 +54,7 @@ func TestAPIWebSocketTurnFinishesWithNoClientAttached(t *testing.T) {
 
 	hold.Release()
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return !getSession(t, sessionID).ActiveTurn
 	}, requestTimeout, 10*time.Millisecond)
 
@@ -288,14 +288,14 @@ func TestAPIWebSocketCarriesTheTurnReasoningEffort(t *testing.T) {
 		assert.Equal(
 			t,
 			apiTestWebSocketReasoningEffort,
-			integrationInfra.LastReasoningEffort(),
+			integrationInfra.ReasoningEffortFor(apiTestWebSocketReasoningMessage),
 		)
 	})
 
 	t.Run("no level leaves the provider default", func(t *testing.T) {
 		sendAPIWebSocketMessage(t, apiTestWebSocketReasoningMessage)
 
-		assert.Empty(t, integrationInfra.LastReasoningEffort())
+		assert.Empty(t, integrationInfra.ReasoningEffortFor(apiTestWebSocketReasoningMessage))
 	})
 
 	t.Run("unknown level is rejected", func(t *testing.T) {

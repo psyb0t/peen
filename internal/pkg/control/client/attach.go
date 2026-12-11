@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/big"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -116,7 +119,7 @@ func (c *Client) Attach(
 	backoff := attachReconnectInitialBackoff
 
 	for {
-		outcome, err := c.attachSession(ctx, sessionID, &last, sink)
+		outcome, connected, err := c.attachSession(ctx, sessionID, &last, sink)
 		if err != nil {
 			return err
 		}
@@ -125,17 +128,56 @@ func (c *Client) Attach(
 			return nil
 		}
 
-		if err := attachWaitBackoff(ctx, backoff); err != nil {
-			//nolint:nilerr // Cancellation during backoff is a clean stop.
-			return nil
+		// A socket that connected proved the controller reachable, so the
+		// next drop starts again from the shortest wait.
+		if connected {
+			backoff = attachReconnectInitialBackoff
 		}
 
-		backoff = nextAttachBackoff(backoff)
-
-		if err := c.attachCatchUp(ctx, sessionID, &last, sink); err != nil {
+		stopped, err := c.attachRecover(ctx, sessionID, &last, sink, &backoff)
+		if err != nil || stopped {
 			return err
 		}
 	}
+}
+
+// attachRecover backs off and catches up after a dropped connection. The
+// catch-up is retried with the same backoff while the controller cannot be
+// reached, as a restart makes it. An answer that refuses, such as a session
+// that is gone, and a sink error end Attach. stopped reports a cancellation
+// during a backoff, which is a clean stop.
+func (c *Client) attachRecover(
+	ctx context.Context,
+	sessionID uuid.UUID,
+	last *int64,
+	sink func(AttachEvent) error,
+	backoff *time.Duration,
+) (bool, error) {
+	for {
+		if err := attachWaitBackoff(ctx, *backoff); err != nil {
+			//nolint:nilerr // Cancellation during backoff is a clean stop.
+			return true, nil
+		}
+
+		*backoff = nextAttachBackoff(*backoff)
+
+		err := c.attachCatchUp(ctx, sessionID, last, sink)
+		if err == nil {
+			return false, nil
+		}
+
+		if !isUnreachable(err) {
+			return false, err
+		}
+	}
+}
+
+// isUnreachable reports a request that got no answer from the controller,
+// which is what a restarting controller gives.
+func isUnreachable(err error) bool {
+	var transportErr *url.Error
+
+	return errors.As(err, &transportErr)
 }
 
 // attachStartingSequence resolves where live streaming begins. A caller-given
@@ -200,20 +242,33 @@ func (c *Client) attachCatchUp(
 	}
 }
 
-// attachSession dials one socket and streams it until it ends.
+// attachSession dials one socket and streams it until it ends. connected
+// reports whether the dial succeeded. A handshake the controller refused with
+// a client error is returned, because dialing again cannot change the
+// answer; any other dial failure is retried.
 func (c *Client) attachSession(
 	ctx context.Context,
 	sessionID uuid.UUID,
 	last *int64,
 	sink func(AttachEvent) error,
-) (attachOutcome, error) {
+) (attachOutcome, bool, error) {
 	connection, err := c.dialWebSocket(ctx, sessionID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return attachOutcomeStopped, nil
+			return attachOutcomeStopped, false, nil
 		}
 
-		return attachOutcomeReconnect, nil
+		var refused *handshakeError
+		if errors.As(err, &refused) && refused.permanent() {
+			return attachOutcomeStopped, false, err
+		}
+
+		ctxscope.GetLogger(ctx).Debug(
+			"dialing the control socket failed, retrying",
+			"err", err,
+		)
+
+		return attachOutcomeReconnect, false, nil
 	}
 
 	// ReadJSON takes no context, so closing the socket is what unblocks it.
@@ -241,7 +296,11 @@ func (c *Client) attachSession(
 		closeConnection()
 	}()
 
-	return c.streamAttachedEvents(ctx, sessionID, connection, last, sink)
+	outcome, err := c.streamAttachedEvents(
+		ctx, sessionID, connection, last, sink,
+	)
+
+	return outcome, true, err
 }
 
 // streamAttachedEvents reads one socket until it closes, the context ends, or
@@ -409,7 +468,12 @@ func (c *Client) dialWebSocket(
 		endpoint.String(),
 		nil,
 	)
+
+	status := 0
+
 	if response != nil {
+		status = response.StatusCode
+
 		if closeErr := response.Body.Close(); closeErr != nil {
 			ctxscope.GetLogger(ctx).Debug(
 				"closing the socket handshake body failed",
@@ -419,10 +483,39 @@ func (c *Client) dialWebSocket(
 	}
 
 	if err != nil {
+		if status != 0 {
+			err = &handshakeError{status: status, cause: err}
+		}
+
 		return nil, ctxerrors.Wrap(err, "dial the control socket")
 	}
 
 	return connection, nil
+}
+
+// handshakeError is a WebSocket upgrade the controller answered with a
+// status other than 101. It carries the status, which the dial error alone
+// does not name.
+type handshakeError struct {
+	status int
+	cause  error
+}
+
+func (e *handshakeError) Error() string {
+	return fmt.Sprintf("handshake answered HTTP %d: %v", e.status, e.cause)
+}
+
+func (e *handshakeError) Unwrap() error {
+	return e.cause
+}
+
+// permanent reports a refusal that repeating the dial cannot change: a client
+// error other than the two that ask for a later retry.
+func (e *handshakeError) permanent() bool {
+	return e.status >= http.StatusBadRequest &&
+		e.status < http.StatusInternalServerError &&
+		e.status != http.StatusRequestTimeout &&
+		e.status != http.StatusTooManyRequests
 }
 
 // webSocketSubprotocols carries the bearer token, because a browser WebSocket

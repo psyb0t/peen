@@ -3,6 +3,7 @@ package metricsstore
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -95,8 +96,13 @@ func (s *Store) Summarize(
 	}, nil
 }
 
+// maxWindowMinutes is the longest window a time.Duration holds. A longer one
+// is the same as this one, which reaches back about 292 years.
+const maxWindowMinutes = int(math.MaxInt64 / int64(time.Minute))
+
 func summaryCutoff(query metrics.SummaryQuery) int64 {
-	window := time.Duration(query.WindowMinutes) * time.Minute
+	window := time.Duration(min(query.WindowMinutes, maxWindowMinutes)) *
+		time.Minute
 
 	return time.Now().Add(-window).UnixMilli()
 }

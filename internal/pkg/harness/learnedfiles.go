@@ -71,7 +71,9 @@ type TokenEstimator func(text string) (int, error)
 
 // ListLearnedFiles lists the learned rules and skills in both directories,
 // workspace first, each sorted by kind and name. A missing directory lists
-// nothing, and symbolic links are skipped as the resolver skips them.
+// nothing, and symbolic links are skipped. The resolver does follow a
+// symbolic link below a learned directory, so such a rule or skill is loaded
+// into the prompt without being listed here.
 func ListLearnedFiles(
 	directories LearnedDirectories,
 	estimate TokenEstimator,
@@ -449,9 +451,9 @@ func listLearnedSkills(
 	return files, nil
 }
 
-// describeLearnedFile reads one learned file. A file over the harness file
-// limit is described with no content and no token estimate, because the
-// resolver skips it too.
+// describeLearnedFile reads one learned file. A file over the default harness
+// file limit is described with no content and no token estimate. The resolver
+// does not skip such a file: it fails the resolve with ErrResourceLimit.
 func describeLearnedFile(
 	reference LearnedFileReference,
 	path string,

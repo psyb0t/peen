@@ -35,7 +35,9 @@ type Process interface {
 	// Stop asks the worker to end and waits for it within the context.
 	Stop(ctx context.Context) error
 
-	// Wait blocks until the worker ends and returns its exit code.
+	// Wait returns the worker's exit code. A control worker's Wait blocks
+	// until the process ends. A Docker worker's Wait returns the exit code
+	// that Stop read from the daemon, and an error when none was read.
 	Wait() (int, error)
 }
 

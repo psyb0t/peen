@@ -50,8 +50,10 @@ type dockerEnvironment struct {
 	defaultSocket string
 }
 
-// DockerAuthority is the Docker daemon a controller can reach, resolved once so
-// the agent space rules and the worker launcher agree on one answer.
+// DockerAuthority is the Docker daemon a controller can reach when it was
+// probed. Config.DockerAuthority probes every candidate on each call, so a
+// caller that needs the agent space rules and the worker launcher to agree
+// keeps one value and passes it along.
 type DockerAuthority struct {
 	// SocketPath is the first local socket that answers the Docker API. Empty
 	// when no local socket does.

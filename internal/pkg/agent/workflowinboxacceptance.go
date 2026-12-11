@@ -58,8 +58,14 @@ func (q *activeUserMessageQueue) acceptWorkflowMessage(
 		return nil, ctxerrors.Wrap(err, "resolve native queue acceptance")
 	}
 
-	receipt, err := store.AcceptExecutionMessage(ctx, q.executionID,
-		q.turn.lease, accepted)
+	accept := store.AcceptExecutionMessage
+
+	if q.completionSealed {
+		accepted.AfterTurn = true
+		accept = store.DeferExecutionMessage
+	}
+
+	receipt, err := accept(ctx, q.executionID, q.turn.lease, accepted)
 	if err != nil {
 		return nil, ctxerrors.Wrap(err, "persist native queue acceptance")
 	}
@@ -78,6 +84,37 @@ func (q *activeUserMessageQueue) acceptWorkflowMessage(
 	}
 
 	return receipt, nil
+}
+
+// sealCompletion reserves the root's completion boundary under the queue
+// lock, so no message is accepted between the reservation and the switch to
+// deferral. It reports false when queued input requires another round.
+func (q *activeUserMessageQueue) sealCompletion(
+	ctx context.Context,
+	sessionID uuid.UUID,
+	lease session.ActivityLease,
+) (bool, error) {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+
+	store, ok := q.turn.store.(session.ExecutionStorage)
+	if !ok {
+		return false, ctxerrors.Wrap(commerr.ErrRequiredFieldNotSet,
+			"completion seal storage")
+	}
+
+	seal, err := store.ReserveExecutionCompletion(ctx, sessionID, lease)
+	if err != nil {
+		return false, ctxerrors.Wrap(err, "reserve root completion")
+	}
+
+	if seal == nil {
+		return false, nil
+	}
+
+	q.completionSealed = true
+
+	return true, nil
 }
 
 func (q *activeUserMessageQueue) workflowAcceptanceInput(

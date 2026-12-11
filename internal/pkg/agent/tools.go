@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -50,6 +51,13 @@ const (
 
 	errorLocationMarker = " ["
 	unknownToolError    = "tool failed"
+)
+
+// errorLocationPattern matches the source location ctxerrors appends to each
+// message, such as " [/path/file.go:42 in pkg.function]". A bracket that is
+// part of a message, such as one in a file path, does not match.
+var errorLocationPattern = regexp.MustCompile(
+	` \[[^\[\]\n]*:\d+ in \S+\]`,
 )
 
 // hostToolSet registers the host filesystem, command, and skill tools for
@@ -405,7 +413,8 @@ func hostTool[Input any, Output any](
 
 // hostToolHandler decodes typed arguments, runs the operation, and encodes the
 // result. An operation failure becomes a model-visible tool error so the agent
-// can recover. Only cancellation ends the turn.
+// can recover, a tool's own deadline included. Only the end of the turn's own
+// context ends the turn.
 func hostToolHandler[Input any, Output any](
 	run func(context.Context, Input) (Output, error),
 ) elelem.ToolHandler {
@@ -427,7 +436,7 @@ func hostToolHandler[Input any, Output any](
 
 		output, err := run(ctx, input)
 		if err != nil {
-			if isTurnEndingError(err) {
+			if endsTurn(ctx, err) {
 				return elelem.ToolResult{}, ctxerrors.Wrap(err, "run host tool")
 			}
 
@@ -462,10 +471,18 @@ func decodeToolArguments(arguments json.RawMessage, target any) error {
 }
 
 // isTurnEndingError separates infrastructure failure from a tool result the
-// model can react to. Only the turn's own cancellation ends the turn.
+// model can react to. A cancellation or deadline error counts as one.
 func isTurnEndingError(err error) bool {
 	return errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
+}
+
+// endsTurn reports whether a host tool's error ends the turn. A cancellation
+// or deadline error ends it only when ctx, the context the tool ran in, is
+// done too. Otherwise the tool hit its own deadline, and the model reads that
+// as a failed call.
+func endsTurn(ctx context.Context, err error) bool {
+	return isTurnEndingError(err) && ctx.Err() != nil
 }
 
 // toolErrorMessage renders the human part of the error chain. ctxerrors
@@ -477,8 +494,8 @@ func toolErrorMessage(err error) string {
 	}
 
 	message := err.Error()
-	if cut := strings.Index(message, errorLocationMarker); cut > 0 {
-		message = message[:cut]
+	if strings.Contains(message, errorLocationMarker) {
+		message = errorLocationPattern.ReplaceAllString(message, "")
 	}
 
 	message = strings.TrimSpace(message)

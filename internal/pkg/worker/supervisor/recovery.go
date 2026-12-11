@@ -9,6 +9,18 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/worker"
 )
 
+const (
+	// disconnectedReason is the failed generation's message when its
+	// connection ended.
+	disconnectedReason = "worker connection ended"
+
+	// disconnectedUnstoppedReason is the message when the process could not
+	// be stopped either. The generation is failed all the same, and the
+	// launcher removes a leftover container on the next launch.
+	disconnectedUnstoppedReason = "worker connection ended and its process " +
+		"could not be stopped"
+)
+
 // WorkerDisconnected settles only the generation whose socket ended.
 // Lifecycle admission prevents its socket cleanup deleting a replacement.
 func (s *Supervisor) WorkerDisconnected(
@@ -128,14 +140,23 @@ func (s *Supervisor) settleDisconnectedWorker(
 		return nil
 	}
 
-	if held.listener != nil {
-		if _, connected := held.listener.Connected(); connected {
+	if listener := held.currentListener(); listener != nil {
+		if _, connected := listener.Connected(); connected {
 			return nil
 		}
 	}
 
+	reason := disconnectedReason
+
 	if err := s.reapDisconnectedWorker(ctx, held); err != nil {
-		return ctxerrors.Wrap(err, "reap disconnected worker")
+		reason = disconnectedUnstoppedReason
+
+		ctxscope.GetLogger(ctx).Warn(
+			"stopping a disconnected worker failed, settling it anyway",
+			"reason", "worker_stop_failed",
+			"generation_id", held.generationID.String(),
+			"err", err,
+		)
 	}
 
 	if err := s.releaseDisconnectedWork(ctx, sessionID, held); err != nil {
@@ -144,7 +165,7 @@ func (s *Supervisor) settleDisconnectedWorker(
 
 	if err := s.options.Store.UpdateWorkerGenerationState(
 		ctx, held.generationID,
-		string(worker.StateFailed), "worker connection ended",
+		string(worker.StateFailed), reason,
 	); err != nil {
 		return ctxerrors.Wrap(err, "record disconnected worker generation")
 	}
@@ -190,20 +211,28 @@ func (s *Supervisor) releaseDisconnectedWork(
 	return nil
 }
 
+// reapDisconnectedWorker stops the process and closes the listener. The
+// listener closes even when the stop fails, so a dead generation keeps no
+// socket open.
 func (s *Supervisor) reapDisconnectedWorker(
 	ctx context.Context,
 	held *supervised,
 ) error {
-	if held.process != nil {
-		if err := held.process.Stop(ctx); err != nil {
-			return ctxerrors.Wrap(err, "stop disconnected worker process")
-		}
+	var stopErr error
 
-		s.recordExit(ctx, held)
+	if process := held.currentProcess(); process != nil {
+		stopErr = process.Stop(ctx)
+		if stopErr == nil {
+			s.recordExit(ctx, held)
+		}
 	}
 
-	if held.listener != nil {
-		held.listener.Close()
+	if listener := held.currentListener(); listener != nil {
+		listener.Close()
+	}
+
+	if stopErr != nil {
+		return ctxerrors.Wrap(stopErr, "stop disconnected worker process")
 	}
 
 	return nil

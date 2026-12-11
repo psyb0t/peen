@@ -54,7 +54,6 @@ func prepareTelegram(core *control.Core) error {
 		MaxSystemPromptBytes: core.Config.MaxSystemPromptBytes,
 		MaxFileBytes:         core.Config.MaxFileAPIBytes,
 		MaxImageBytes:        core.Config.MaxImageBytes,
-		MaxImages:            core.Config.MaxImagesPerMessage,
 	})
 	if err != nil {
 		return ctxerrors.Wrap(err, "prepare Telegram controller")

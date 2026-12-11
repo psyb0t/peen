@@ -4,6 +4,8 @@ import "time"
 
 const (
 	feedSubscriberBuffer       = 8
+	feedPumpRetryDelay         = 500 * time.Millisecond
+	feedPumpMaxRetries         = 5
 	conversationCleanupTimeout = 10 * time.Second
 	workspaceFileMode          = 0o640
 	workspaceDirectoryMode     = 0o750

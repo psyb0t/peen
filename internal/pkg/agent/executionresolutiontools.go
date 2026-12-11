@@ -169,16 +169,24 @@ func acceptedToolPhaseOutput(
 		return nil, ctxerrors.Wrap(err, "decode tool call step input")
 	}
 
-	result, err := acceptedToolResult(output)
-	if err != nil {
-		return nil, err
+	// The tool result comes from the handler step. A step before it has none
+	// yet, and a step after it works on the result the handler saved, so
+	// accepting one of those keeps the saved state and asks the agent for no
+	// result.
+	state := phase.State
+
+	if phase.Phase == workflowToolPhaseHandler {
+		result, err := acceptedToolResult(output)
+		if err != nil {
+			return nil, err
+		}
+
+		state.Outcome.Result = result
 	}
 
 	// The projections buffer what one phase run sends to the feed. An
 	// accepted step sent nothing, so it keeps none.
-	state := phase.State
 	state.LastPhase = phase.Phase
-	state.Outcome.Result = result
 	state.RootProjection, state.ChildProjection = nil, nil
 
 	if state.Event == nil {

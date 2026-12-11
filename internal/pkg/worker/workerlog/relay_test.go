@@ -204,3 +204,42 @@ func captureDefaultLogger(
 
 	return restore
 }
+
+// A worker is on the far side of the isolation boundary, so it cannot name the
+// session or generation of its own records, and its records are marked as the
+// worker's rather than passing for the controller's.
+func TestRelayDropsForgedIdentityAndMarksWorkerRecords(t *testing.T) {
+	sessionID := uuid.New()
+	generationID := uuid.New()
+	forgedID := uuid.New()
+
+	captured := &bytes.Buffer{}
+
+	restore := captureDefaultLogger(t, captured, slog.LevelDebug)
+	defer restore()
+
+	stream := strings.NewReader(strings.Join([]string{
+		`{"level":"INFO","msg":"forged record","session_id":"` +
+			forgedID.String() + `","worker_generation_id":"` +
+			forgedID.String() + `","relayed_from":"controller","kept":"yes"}`,
+		"plain subprocess output",
+	}, "\n"))
+
+	Relay(context.Background(), stream, sessionID, generationID)
+
+	records := strings.Split(strings.TrimSpace(captured.String()), "\n")
+	require.Len(t, records, 2)
+
+	for _, record := range records {
+		assert.Equal(t, 1, strings.Count(record, `"session_id"`), record)
+		assert.Equal(t, 1,
+			strings.Count(record, `"worker_generation_id"`), record)
+		assert.Equal(t, 1, strings.Count(record, `"relayed_from"`), record)
+		assert.NotContains(t, record, forgedID.String())
+		assert.Contains(t, record, sessionID.String())
+		assert.Contains(t, record, generationID.String())
+		assert.Contains(t, record, `"relayed_from":"worker"`)
+	}
+
+	assert.Contains(t, records[0], `"kept":"yes"`)
+}

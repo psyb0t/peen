@@ -71,9 +71,15 @@ const (
 	realHarnessRootAgent            = "default"
 	realHarnessSkill                = "fixture-service"
 	realHarnessReviewer             = "fixture-reviewer"
-	realHarnessPatchEvent           = "fixture.patch.applied"
-	realHarnessWakeEvent            = "fixture.wake"
-	realHarnessFixtureTestCommand   = "go test ./..."
+
+	// The descriptions appear only in the skill and agent catalogs. The task
+	// message names the skill and the reviewer but never quotes these, so a
+	// catalog marker cannot be satisfied by the task text.
+	realHarnessSkillDescription    = "Safely complete the live coding fixture."
+	realHarnessReviewerDescription = "Read-only reviewer for the live coding fixture."
+	realHarnessPatchEvent          = "fixture.patch.applied"
+	realHarnessWakeEvent           = "fixture.wake"
+	realHarnessFixtureTestCommand  = "go test ./..."
 
 	// realHarnessLongCommand is the only other command the fixture allows. A
 	// job has to still be running for the signal endpoints to have anything to

@@ -72,7 +72,7 @@ func (r *Runtime) compactWorkflowCurrentTurn(
 
 	if !found {
 		logNothingToSummarize(ctx, ctxerrors.Wrap(ErrCompactionUnavailable,
-			"no rounds of the current turn free the minimum summary room"))
+			"no rounds of the current turn free the smallest summary room"))
 
 		return unchanged, nil
 	}

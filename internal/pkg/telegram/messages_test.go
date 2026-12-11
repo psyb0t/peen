@@ -66,35 +66,19 @@ func TestSendMessage(t *testing.T) {
 
 func TestSendMultipart(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{fieldDocument, fieldPhoto} {
-		t.Run(field, func(t *testing.T) {
-			t.Parallel()
-			client := testClient(t, func(
-				w http.ResponseWriter, r *http.Request,
-			) {
-				expected := methodSendDocument
-				if field == fieldPhoto {
-					expected = methodSendPhoto
-				}
-				assert.Equal(t, "/bot"+testToken+"/"+expected, r.URL.Path)
-				name, data := readMultipartUpload(t, w, r, field, "-12")
-				assert.Equal(t, "file.txt", name)
-				assert.Equal(t, []byte("bytes"), data)
-				writeResult(t, w, sentMessage(-12))
-			})
-			var message Message
-			var err error
-			if field == fieldDocument {
-				message, err = client.SendDocument(t.Context(), -12,
-					"file.txt", []byte("bytes"))
-			} else {
-				message, err = client.SendPhoto(t.Context(), -12,
-					"file.txt", []byte("bytes"))
-			}
-			require.NoError(t, err)
-			assert.EqualValues(t, -12, message.Chat.ID)
-		})
-	}
+	client := testClient(t, func(
+		w http.ResponseWriter, r *http.Request,
+	) {
+		assert.Equal(t, "/bot"+testToken+"/"+methodSendDocument, r.URL.Path)
+		name, data := readMultipartUpload(t, w, r, fieldDocument, "-12")
+		assert.Equal(t, "file.txt", name)
+		assert.Equal(t, []byte("bytes"), data)
+		writeResult(t, w, sentMessage(-12))
+	})
+	message, err := client.SendDocument(t.Context(), -12,
+		"file.txt", []byte("bytes"))
+	require.NoError(t, err)
+	assert.EqualValues(t, -12, message.Chat.ID)
 }
 
 func TestStartupTailOffsetIsSerialized(t *testing.T) {

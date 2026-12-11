@@ -294,8 +294,6 @@ func (s *Store) IsActive(sessionID uuid.UUID) bool {
 	return held
 }
 
-// Cancel records the request durably, then reaches the running turn in this
-// process.
 // EndRunningTurn asks the controller to end a running turn and store its
 // terminal frame.
 func (s *Store) EndRunningTurn(
@@ -316,6 +314,8 @@ func (s *Store) EndRunningTurn(
 	return result.Value, nil
 }
 
+// Cancel records the request durably, then reaches the running turn in this
+// process.
 func (s *Store) Cancel(
 	ctx context.Context,
 	sessionID uuid.UUID,

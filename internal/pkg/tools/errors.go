@@ -2,6 +2,9 @@ package tools
 
 import "errors"
 
+// errTreeTooLarge ends a tree walk early once it has counted past a limit.
+var errTreeTooLarge = errors.New("tree has more entries than the limit")
+
 var (
 	// ErrInvalidOptions reports unusable executor construction options.
 	ErrInvalidOptions = errors.New("invalid tool executor options")

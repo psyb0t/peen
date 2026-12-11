@@ -110,6 +110,17 @@ func (r *Registry) Open(
 	requested string,
 	agentSpaceName string,
 ) (OpenResult, error) {
+	return r.open(ctx, requested, agentSpaceName, nil)
+}
+
+// open is Open with a check that runs only when the call creates the
+// session. A failed check refuses the open and creates no session.
+func (r *Registry) open(
+	ctx context.Context,
+	requested string,
+	agentSpaceName string,
+	beforeCreate func() error,
+) (OpenResult, error) {
 	if err := r.checkRequestedAgentSpace(ctx, agentSpaceName); err != nil {
 		return OpenResult{}, err
 	}
@@ -135,6 +146,7 @@ func (r *Registry) Open(
 			ModelID:           r.defaultModel,
 			AgentSpace:        agentSpaceName,
 			DefaultAgentSpace: r.agentSpaces.Default(),
+			BeforeCreate:      beforeCreate,
 		},
 	)
 	if err != nil {

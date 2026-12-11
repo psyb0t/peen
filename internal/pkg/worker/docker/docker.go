@@ -485,9 +485,14 @@ type process struct {
 	// access. It lives exactly as long as the container.
 	proxy ReadonlyProxy
 
-	stopOnce sync.Once
-	stopErr  error
-	exitCode int
+	// stopMutex serializes Stop. stopped is set only once the container is
+	// gone, so a failed stop can be retried; proxyClosed keeps the proxy from
+	// being closed again by a retry.
+	stopMutex   sync.Mutex
+	stopped     bool
+	proxyClosed bool
+	exitCode    int
+	exitKnown   bool
 }
 
 // Describe reports the container identity recorded with the generation.
@@ -505,19 +510,38 @@ func (p *process) Describe() worker.Descriptor {
 // container is removed. Checking the labels too is what makes cleanup safe on a
 // host running containers Peen does not own.
 //
-// A readonly proxy is closed after the container is gone, and also when the
-// container could not be stopped, so a container left behind keeps no Docker
+// A container the daemon no longer knows counts as stopped. A failed stop is
+// not remembered: the next call tries again, so one cancelled request or one
+// daemon error does not keep the session from replacing its worker. Once a
+// stop succeeds, later calls return nil without asking the daemon.
+//
+// A readonly proxy is closed on the first attempt, after the container is gone
+// or when it could not be stopped, so a container left behind keeps no Docker
 // access through it.
 func (p *process) Stop(ctx context.Context) error {
-	p.stopOnce.Do(func() {
-		p.stopErr = p.stop(ctx)
+	p.stopMutex.Lock()
+	defer p.stopMutex.Unlock()
 
-		if err := p.closeProxy(); err != nil {
-			p.stopErr = errors.Join(p.stopErr, err)
-		}
-	})
+	if p.stopped {
+		return nil
+	}
 
-	return p.stopErr
+	stopErr := p.stop(ctx)
+	if stopErr == nil {
+		p.stopped = true
+	}
+
+	if p.proxyClosed {
+		return stopErr
+	}
+
+	p.proxyClosed = true
+
+	if err := p.closeProxy(); err != nil {
+		return errors.Join(stopErr, err)
+	}
+
+	return stopErr
 }
 
 func (p *process) closeProxy() error {
@@ -534,6 +558,10 @@ func (p *process) closeProxy() error {
 
 func (p *process) stop(ctx context.Context) error {
 	state, err := p.client.InspectContainer(ctx, p.id)
+	if errors.Is(err, commerr.ErrNotFound) {
+		return nil
+	}
+
 	if err != nil {
 		return ctxerrors.Wrap(err, "inspect the worker container before stop")
 	}
@@ -548,24 +576,46 @@ func (p *process) stop(ctx context.Context) error {
 	}
 
 	if state.Running {
-		if err := p.client.StopContainer(ctx, p.id); err != nil {
+		err := p.client.StopContainer(ctx, p.id)
+		if errors.Is(err, commerr.ErrNotFound) {
+			return nil
+		}
+
+		if err != nil {
 			return ctxerrors.Wrap(err, "stop the worker container")
 		}
 	}
 
 	if final, err := p.client.InspectContainer(ctx, p.id); err == nil {
 		p.exitCode = final.ExitCode
+		p.exitKnown = true
 	}
 
-	if err := p.client.RemoveContainer(ctx, p.id); err != nil {
+	err = p.client.RemoveContainer(ctx, p.id)
+	if err != nil && !errors.Is(err, commerr.ErrNotFound) {
 		return ctxerrors.Wrap(err, "remove the worker container")
 	}
 
 	return nil
 }
 
-// Wait reports how the container ended.
+// Wait reports how the container ended. It does not block on the container:
+// it waits only for a Stop already in progress, and reads the exit code that
+// Stop recorded. A container whose exit code was never read, because Stop has
+// not run, failed, or found the container already gone, answers
+// ErrExitStatusUnknown rather than a made-up zero.
 func (p *process) Wait() (int, error) {
+	p.stopMutex.Lock()
+	defer p.stopMutex.Unlock()
+
+	if !p.exitKnown {
+		return 0, ctxerrors.Wrapf(
+			ErrExitStatusUnknown,
+			"container %q",
+			p.id,
+		)
+	}
+
 	return p.exitCode, nil
 }
 

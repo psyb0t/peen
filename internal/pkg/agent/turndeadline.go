@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,8 +87,10 @@ func (r *Runtime) expireTurn(
 	deadline *turnDeadline,
 ) {
 	defer func() {
-		if recover() != nil {
-			ctxscope.GetLogger(ctx).Error("turn deadline callback panicked")
+		if recovered := recover(); recovered != nil {
+			ctxscope.GetLogger(ctx).Error("turn deadline callback panicked",
+				"panic", recovered,
+				"stack", string(debug.Stack()))
 		}
 	}()
 

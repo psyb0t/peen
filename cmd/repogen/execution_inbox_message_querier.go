@@ -12,14 +12,15 @@ type ExecutionInboxMessageQuerier interface {
 		  ON source.id = inbox.execution_id
 		  AND source.session_id = inbox.session_id
 		WHERE inbox.session_id = @sessionID AND inbox.state = @state
-		  AND source.state = @sourceState AND source.kind = @sourceKind
+		  AND source.state IN (@completedState, @failedState)
+		  AND source.kind = @sourceKind
 		ORDER BY source.created_at ASC, source.id ASC,
 		         inbox.sequence ASC, inbox.id ASC
 		LIMIT @limit OFFSET @offset
 	*/
 	Deferred(
 		sessionID uuid.UUID,
-		state, sourceState, sourceKind string,
+		state, completedState, failedState, sourceKind string,
 		limit, offset int,
 	) ([]*models.ExecutionInboxMessage, error)
 

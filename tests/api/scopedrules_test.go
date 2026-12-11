@@ -55,12 +55,12 @@ func TestAPIScopedRuleLoadsAfterTheFirstMatchingRead(t *testing.T) {
 		FinalAnswer: scopedRuleTestFinalAnswer,
 	})
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(scopedRuleTestMessage)
 
 	sendSessionMessage(t, connection, workspace.sessionID, scopedRuleTestMessage)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(scopedRuleTestMessage, before)
 	require.Len(t, requests, 4)
 
 	assert.NotContains(t, requests[0][0].Content, scopedRuleTestBody,

@@ -264,10 +264,42 @@ func browserElement(ctx context.Context, t *testing.T, selector string) string {
 	return result.Text
 }
 
-func browserNetworkLog(ctx context.Context, t *testing.T) []browserLog {
+// browserLogMarks is how many entries each browser log held when the running
+// test started. The suite shares one browser, so a log can still hold what an
+// earlier test did, and a test reads only the entries after its own start.
+//
+//nolint:gochecknoglobals // The tests run one after another and share one browser.
+var browserLogMarks struct {
+	network int
+	console int
+}
+
+// markBrowserLogs records where the running test's entries start.
+func markBrowserLogs(ctx context.Context, t *testing.T) {
 	t.Helper()
 
-	data := browserAction(ctx, t, browserActionNetworkRead, nil)
+	browserLogMarks.network = len(readBrowserLog(ctx, t, browserActionNetworkRead))
+	browserLogMarks.console = len(readBrowserLog(ctx, t, browserActionConsoleRead))
+}
+
+// logsSinceMark drops the entries that existed before the test started. A log
+// shorter than the mark was reset by the browser, so all of it is the test's.
+func logsSinceMark(log []browserLog, mark int) []browserLog {
+	if mark > len(log) {
+		return log
+	}
+
+	return log[mark:]
+}
+
+func readBrowserLog(
+	ctx context.Context,
+	t *testing.T,
+	action string,
+) []browserLog {
+	t.Helper()
+
+	data := browserAction(ctx, t, action, nil)
 	result := browserLogResponse{}
 	require.NoError(t, json.Unmarshal(data, &result))
 	require.Equal(t, result.Count, len(result.Log))
@@ -275,13 +307,20 @@ func browserNetworkLog(ctx context.Context, t *testing.T) []browserLog {
 	return result.Log
 }
 
+func browserNetworkLog(ctx context.Context, t *testing.T) []browserLog {
+	t.Helper()
+
+	return logsSinceMark(
+		readBrowserLog(ctx, t, browserActionNetworkRead),
+		browserLogMarks.network,
+	)
+}
+
 func browserConsoleLog(ctx context.Context, t *testing.T) []browserLog {
 	t.Helper()
 
-	data := browserAction(ctx, t, browserActionConsoleRead, nil)
-	result := browserLogResponse{}
-	require.NoError(t, json.Unmarshal(data, &result))
-	require.Equal(t, result.Count, len(result.Log))
-
-	return result.Log
+	return logsSinceMark(
+		readBrowserLog(ctx, t, browserActionConsoleRead),
+		browserLogMarks.console,
+	)
 }

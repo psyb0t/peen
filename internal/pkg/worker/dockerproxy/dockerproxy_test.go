@@ -744,3 +744,130 @@ func TestStartRefusesRelativePaths(t *testing.T) {
 		})
 	}
 }
+
+const (
+	limitTestConnections = 3
+	limitTestIdle        = 100 * time.Millisecond
+	limitTestWait        = 300 * time.Millisecond
+	limitTestBound       = 5 * time.Second
+)
+
+func startLimitedProxy(
+	t *testing.T,
+	bounds limits,
+) *Server {
+	t.Helper()
+
+	server, err := start(
+		t.Context(),
+		filepath.Join(shortTempDir(t), proxySocketName),
+		startFakeDaemon(t).socketPath,
+		bounds,
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { assert.NoError(t, server.Close()) })
+
+	return server
+}
+
+func dialProxy(t *testing.T, server *Server) net.Conn {
+	t.Helper()
+
+	dialer := net.Dialer{}
+
+	conn, err := dialer.DialContext(t.Context(), "unix", server.SocketPath())
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return conn
+}
+
+// pingOver sends one keep-alive request and reads the answer, within the
+// given wait. It reports false when no answer came.
+func pingOver(t *testing.T, conn net.Conn, wait time.Duration) bool {
+	t.Helper()
+
+	require.NoError(t, conn.SetDeadline(time.Now().Add(wait)))
+
+	_, err := io.WriteString(
+		conn,
+		"GET "+testAPIVersion+"/_ping HTTP/1.1\r\nHost: docker\r\n\r\n",
+	)
+	require.NoError(t, err)
+
+	response, err := http.ReadResponse(
+		bufio.NewReader(conn),
+		&http.Request{Method: http.MethodGet},
+	)
+	if err != nil {
+		return false
+	}
+
+	_, err = io.Copy(io.Discard, response.Body)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+
+	return response.StatusCode == http.StatusOK
+}
+
+// One worker cannot hold more connections than the limit: the next client
+// waits until a slot frees, so it cannot exhaust the controller's descriptors.
+func TestProxyCapsConcurrentConnections(t *testing.T) {
+	t.Parallel()
+
+	server := startLimitedProxy(t, limits{
+		maxConnections: limitTestConnections,
+		idleTimeout:    time.Minute,
+	})
+
+	held := make([]net.Conn, 0, limitTestConnections)
+
+	for range limitTestConnections {
+		conn := dialProxy(t, server)
+		require.True(t, pingOver(t, conn, limitTestBound))
+
+		held = append(held, conn)
+	}
+
+	extra := dialProxy(t, server)
+	require.False(
+		t,
+		pingOver(t, extra, limitTestWait),
+		"a connection over the limit must not be served",
+	)
+
+	require.NoError(t, held[0].Close())
+
+	// The extra connection's request is still in flight, so only the answer
+	// matters now. Reading again must succeed once a slot is free.
+	require.NoError(t, extra.SetDeadline(time.Now().Add(limitTestBound)))
+
+	response, err := http.ReadResponse(
+		bufio.NewReader(extra),
+		&http.Request{Method: http.MethodGet},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	require.NoError(t, response.Body.Close())
+}
+
+// A keep-alive connection that goes quiet is closed, so an idle client cannot
+// hold a descriptor for as long as it likes.
+func TestProxyClosesAnIdleConnection(t *testing.T) {
+	t.Parallel()
+
+	server := startLimitedProxy(t, limits{
+		maxConnections: limitTestConnections,
+		idleTimeout:    limitTestIdle,
+	})
+
+	conn := dialProxy(t, server)
+	require.True(t, pingOver(t, conn, limitTestBound))
+
+	require.NoError(t, conn.SetDeadline(time.Now().Add(limitTestBound)))
+
+	_, err := conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF, "the idle connection must be closed")
+}

@@ -55,6 +55,28 @@ func TestCancelPendingDropsUnstartedTickets(t *testing.T) {
 	unstarted.Release()
 }
 
+// A ticket that already passed admission and is doing its admitted work keeps
+// its place when the session is stopped, bound context or not. The turn
+// deadline handler holds such a ticket while it cancels its own session, and
+// a later message must not be admitted under it.
+func TestCancelPendingKeepsAnAdmittedTicketInLine(t *testing.T) {
+	t.Parallel()
+
+	gate := NewAdmissionGate()
+	sessionID := uuid.New()
+	holder := gate.Reserve(sessionID)
+	require.NoError(t, holder.Wait(context.Background()))
+
+	require.Equal(t, 1, gate.CancelPending(sessionID))
+
+	later := gate.Reserve(sessionID)
+	defer later.Release()
+	assert.False(t, isAdmitted(later))
+
+	holder.Release()
+	require.NoError(t, later.Wait(context.Background()))
+}
+
 func TestReleasedAdmissionPreservesBoundContext(t *testing.T) {
 	t.Parallel()
 

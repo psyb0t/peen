@@ -123,15 +123,15 @@ func writeHunk(
 	oldLines []string,
 	newLines []string,
 ) {
-	oldCount := hunk.oldEnd - hunk.oldStart + 1
-	newCount := hunk.newEnd - hunk.newStart + 1
+	oldStart, oldCount := hunkRange(hunk.oldStart, hunk.oldEnd, len(oldLines))
+	newStart, newCount := hunkRange(hunk.newStart, hunk.newEnd, len(newLines))
 
 	builder.WriteString("@@ -")
-	builder.WriteString(strconv.Itoa(hunk.oldStart))
+	builder.WriteString(strconv.Itoa(oldStart))
 	builder.WriteString(",")
 	builder.WriteString(strconv.Itoa(oldCount))
 	builder.WriteString(" +")
-	builder.WriteString(strconv.Itoa(hunk.newStart))
+	builder.WriteString(strconv.Itoa(newStart))
 	builder.WriteString(",")
 	builder.WriteString(strconv.Itoa(newCount))
 	builder.WriteString(" @@\n")
@@ -143,6 +143,16 @@ func writeHunk(
 	for _, line := range sliceLines(newLines, hunk.newStart, hunk.newEnd) {
 		builder.WriteString("+" + line + "\n")
 	}
+}
+
+// hunkRange returns the start and line count a hunk header prints for one
+// side. A side with no lines prints 0,0.
+func hunkRange(start, end, totalLines int) (int, int) {
+	if totalLines == 0 {
+		return 0, 0
+	}
+
+	return start, end - start + 1
 }
 
 func boundDiff(diff string, maxBytes int) (string, bool) {

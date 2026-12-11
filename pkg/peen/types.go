@@ -100,15 +100,17 @@ type Options struct {
 	// instructions and every tool.
 	RootAgent string
 
-	// Models is this deployment's named Elelem upstream registry. Every
-	// qualified "name/model" reference DefaultModel or CompactionModel may
-	// select must be a key here.
+	// Models is this deployment's named Elelem upstream registry. Without a
+	// ModelResolver, every qualified "name/model" reference DefaultModel or
+	// CompactionModel may select must be a key here. With a ModelResolver,
+	// Models may be nil.
 	Models map[string]ModelClient
-	// DefaultModel is the qualified reference the main agent runs on. It must
-	// be a key in Models.
+	// DefaultModel is the qualified reference the main agent runs on. Without
+	// a ModelResolver it must be a key in Models.
 	DefaultModel string
 	// CompactionModel is the qualified reference the summarizer runs on.
-	// Empty takes DefaultModel. A non-empty value must be a key in Models.
+	// Empty takes DefaultModel. Without a ModelResolver, a non-empty value
+	// must be a key in Models.
 	CompactionModel string
 
 	// MaxContextTokens bounds one request's whole context, prompt and reply
@@ -237,7 +239,7 @@ type MessageRequest struct {
 	// work and returns it in MessageResult.Output. Empty asks for none.
 	OutputSchema json.RawMessage
 	// Timeout bounds the whole turn. When it elapses Peen cancels the turn and
-	// SendMessage returns an error matching ErrTurnTimeout. Zero sets no
+	// Session.Send returns an error matching ErrTurnTimeout. Zero sets no
 	// limit; a negative value or one over a day is refused.
 	Timeout         time.Duration
 	Model           string
@@ -302,7 +304,9 @@ const (
 
 // ListMessagesRequest describes one bounded transcript page request.
 //
-// It names no session: this runtime reads its own workspace's transcript.
+// It names no session. Runtime.ListMessages reads the initial workspace
+// session's transcript, and Session.Messages takes the same request for any
+// session.
 type ListMessagesRequest struct {
 	// Limit bounds the page size. Zero takes the internal default.
 	Limit int

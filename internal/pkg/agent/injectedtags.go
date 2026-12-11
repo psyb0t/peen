@@ -52,12 +52,15 @@ const (
 	// hookContextTemplateText is what a hook inject action reaches the model
 	// as, in the same shape as a skill message: metadata elements, a blank
 	// line, then the body. The tool element is present only for a tool event.
-	// The body is the user's own configuration, so it is not escaped.
+	// The body is the hook's own text, the user's configuration and whatever
+	// a hook command printed, and stays as written except that a closing
+	// hook tag is escaped, so a command that repeats file or tool text
+	// cannot end the block.
 	hookContextTemplateText = `<hook>
 <event>{{esc .Event}}</event>{{if .Tool}}
 <tool>{{esc .Tool}}</tool>{{end}}
 
-{{.Text}}
+{{closeHook .Text}}
 </hook>`
 
 	// eventHandlerTemplateText is the first message of a turn an event
@@ -111,6 +114,7 @@ You are a child agent. Another agent in this session launched you, and its task 
 	childAgentTemplateName   = "childAgent"
 	closeAgentFunctionName   = "closeAgent"
 	closeMessageFunctionName = "closeMessage"
+	closeHookFunctionName    = "closeHook"
 
 	hookContextTemplateName  = "hook"
 	eventHandlerTemplateName = "handler"
@@ -186,6 +190,7 @@ var attributeEscaper = strings.NewReplacer(
 var (
 	agentCloseEscaper   = strings.NewReplacer("</agent", "&lt;/agent")
 	messageCloseEscaper = strings.NewReplacer("</message", "&lt;/message")
+	hookCloseEscaper    = strings.NewReplacer("</hook", "&lt;/hook")
 )
 
 func escapeAttribute(value string) string {
@@ -271,6 +276,7 @@ func renderTemplate(
 			attributeFunctionName:    escapeAttribute,
 			closeAgentFunctionName:   agentCloseEscaper.Replace,
 			closeMessageFunctionName: messageCloseEscaper.Replace,
+			closeHookFunctionName:    hookCloseEscaper.Replace,
 			lineRangesFunctionName:   formatLineRanges,
 		}).
 		Parse(text)

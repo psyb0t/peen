@@ -170,6 +170,7 @@ type Server struct {
 	webSocketUpgradeHandler http.Handler
 	webSocketFilterMutex    sync.Mutex
 	webSocketFilters        map[uuid.UUID]webSocketSessionFilterEntry
+	pendingMessages         pendingMessages
 }
 
 var _ api.StrictServerInterface = (*Server)(nil)
@@ -217,6 +218,15 @@ func prepareDependencies(deps *Dependencies) error {
 
 	if deps.Sessions == nil {
 		return ctxerrors.Wrap(ErrMissingDependency, "session registry")
+	}
+
+	// Handlers and the WebSocket read loop call both without a nil check.
+	if deps.Turns == nil {
+		return ctxerrors.Wrap(ErrMissingDependency, "turn router")
+	}
+
+	if deps.WorkspaceFiles == nil {
+		return ctxerrors.Wrap(ErrMissingDependency, "workspace file service")
 	}
 
 	if deps.ListenAddress == "" {

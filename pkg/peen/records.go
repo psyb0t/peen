@@ -21,18 +21,21 @@ type AgentRun struct {
 	ParentAgentRunID      *string            `json:"parentAgentRunId,omitempty"`
 	ParentToolCallID      *string            `json:"parentToolCallId,omitempty"`
 	ParentTurnID          string             `json:"parentTurnId"`
-	PromptTokenCount      int64              `json:"promptTokenCount"`
-	Question              *string            `json:"question,omitempty"`
-	RequestID             string             `json:"requestId"`
-	ResponseMessages      []any              `json:"responseMessages"`
-	ResponseText          string             `json:"responseText"`
-	ResponseThinking      string             `json:"responseThinking"`
-	SessionID             string             `json:"sessionId"`
-	StartedAt             time.Time          `json:"startedAt"`
-	State                 AgentRunState      `json:"state"`
-	SystemPrompt          string             `json:"systemPrompt"`
-	Task                  string             `json:"task"`
-	Waiting               bool               `json:"waiting"`
+	// Paused is true while the run is running but its work is paused by a
+	// Stop, a crash, or a failure. It is nil when the run is not paused.
+	Paused           *bool         `json:"paused,omitempty"`
+	PromptTokenCount int64         `json:"promptTokenCount"`
+	Question         *string       `json:"question,omitempty"`
+	RequestID        string        `json:"requestId"`
+	ResponseMessages []any         `json:"responseMessages"`
+	ResponseText     string        `json:"responseText"`
+	ResponseThinking string        `json:"responseThinking"`
+	SessionID        string        `json:"sessionId"`
+	StartedAt        time.Time     `json:"startedAt"`
+	State            AgentRunState `json:"state"`
+	SystemPrompt     string        `json:"systemPrompt"`
+	Task             string        `json:"task"`
+	Waiting          bool          `json:"waiting"`
 
 	WorkerGenerationID *string `json:"workerGenerationId,omitempty"`
 	Workspace          string  `json:"workspace"`
@@ -87,20 +90,29 @@ type AgentRunEventPage struct {
 }
 
 type AgentRunMessage struct {
-	AgentRunID   string            `json:"agentRunId"`
-	CompactionID *string           `json:"compactionId,omitempty"`
-	Content      string            `json:"content"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	ID           string            `json:"id"`
-	Incomplete   bool              `json:"incomplete"`
-	IsError      bool              `json:"isError"`
-	Model        *string           `json:"model,omitempty"`
-	Role         MessageRole       `json:"role"`
-	Sequence     int64             `json:"sequence"`
-	SessionID    string            `json:"sessionId"`
-	Thinking     *string           `json:"thinking,omitempty"`
-	ToolCallID   *string           `json:"toolCallId,omitempty"`
-	ToolCalls    *[]map[string]any `json:"toolCalls,omitempty"`
+	AgentRunID   string    `json:"agentRunId"`
+	CompactionID *string   `json:"compactionId,omitempty"`
+	Content      string    `json:"content"`
+	CreatedAt    time.Time `json:"createdAt"`
+	ID           string    `json:"id"`
+	// Images describes the images the message carries, without their bytes.
+	Images     *[]MessageImageInfo `json:"images,omitempty"`
+	Incomplete bool                `json:"incomplete"`
+	IsError    bool                `json:"isError"`
+	Model      *string             `json:"model,omitempty"`
+	Role       MessageRole         `json:"role"`
+	Sequence   int64               `json:"sequence"`
+	SessionID  string              `json:"sessionId"`
+	Thinking   *string             `json:"thinking,omitempty"`
+	ToolCallID *string             `json:"toolCallId,omitempty"`
+	ToolCalls  *[]map[string]any   `json:"toolCalls,omitempty"`
+}
+
+// MessageImageInfo describes one image a message carries: its media type
+// and its decoded size in bytes.
+type MessageImageInfo struct {
+	MediaType string `json:"mediaType"`
+	SizeBytes int64  `json:"sizeBytes"`
 }
 
 type AgentRunMessagePage struct {
@@ -149,6 +161,9 @@ type ContextSnapshot struct {
 }
 
 type Job struct {
+	// AgentRunID is the child agent run whose runCommand call started the
+	// job. It is nil for a job the session's root conversation started.
+	AgentRunID         *string    `json:"agentRunId,omitempty"`
 	Command            string     `json:"command"`
 	Directory          string     `json:"directory"`
 	EndedAt            *time.Time `json:"endedAt,omitempty"`
@@ -316,8 +331,10 @@ type SessionNoticePage struct {
 }
 
 type TranscriptEvent struct {
-	CreatedAt          time.Time      `json:"createdAt"`
-	ID                 string         `json:"id"`
+	CreatedAt time.Time `json:"createdAt"`
+	ID        string    `json:"id"`
+	// Deprecated: ParentToolCallID is always nil. The transcript API has no
+	// such field, so nothing ever fills it.
 	ParentToolCallID   *string        `json:"parentToolCallId,omitempty"`
 	Payload            map[string]any `json:"payload"`
 	RequestID          string         `json:"requestId"`
@@ -341,12 +358,18 @@ type Turn struct {
 	ContextSnapshotHash   *string    `json:"contextSnapshotHash,omitempty"`
 	FailureClassification string     `json:"failureClassification"`
 	ID                    string     `json:"id"`
-	PromptSnapshotHash    *string    `json:"promptSnapshotHash,omitempty"`
-	RequestID             string     `json:"requestId"`
-	SessionID             string     `json:"sessionId"`
-	StartedAt             time.Time  `json:"startedAt"`
-	State                 TurnState  `json:"state"`
-	Workspace             string     `json:"workspace"`
+	// Output is the JSON value validated against the turn's output schema.
+	// It is nil when the turn asked for none or no attempt passed.
+	Output any `json:"output,omitempty"`
+	// OutputError says why every structured output attempt failed. It is nil
+	// unless the turn asked for structured output and none passed.
+	OutputError        *string   `json:"outputError,omitempty"`
+	PromptSnapshotHash *string   `json:"promptSnapshotHash,omitempty"`
+	RequestID          string    `json:"requestId"`
+	SessionID          string    `json:"sessionId"`
+	StartedAt          time.Time `json:"startedAt"`
+	State              TurnState `json:"state"`
+	Workspace          string    `json:"workspace"`
 }
 
 type TurnPage struct {

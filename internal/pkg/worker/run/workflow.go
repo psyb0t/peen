@@ -119,12 +119,19 @@ func (h *commandHandler) serveSession(
 	return errors.Join(serveErr, h.stopNativeWorkflows())
 }
 
+// stopNativeWorkflows stops the session's workflow worker the first time it is
+// called and returns the stop's error. Later calls do nothing and return nil,
+// so the error is reported once and the claim release is not repeated.
 func (h *commandHandler) stopNativeWorkflows() error {
 	if h.stopWorkflows == nil {
 		return nil
 	}
 
-	return h.stopWorkflows()
+	var err error
+
+	h.stopWorkflowsOnce.Do(func() { err = h.stopWorkflows() })
+
+	return err
 }
 
 func (h *commandHandler) cancelTurn(ctx context.Context) (any, error) {

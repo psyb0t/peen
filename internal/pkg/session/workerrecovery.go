@@ -11,7 +11,8 @@ import (
 )
 
 // RecoverWorkerTurns releases only turns owned by the worker that ended.
-// Their checkpoints remain available for audit; they are not model history.
+// Each is ended as interrupted. Its checkpoints stay in model history,
+// followed by the system message that says it was interrupted.
 func (s *Store) RecoverWorkerTurns(
 	ctx context.Context,
 	sessionID, generationID uuid.UUID,

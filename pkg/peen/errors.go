@@ -9,6 +9,6 @@ import (
 var ErrClosed = commerr.ErrClosed
 
 // ErrTurnTimeout reports a turn that ran past MessageRequest.Timeout. Peen
-// cancels the turn, and SendMessage returns an error that matches it with
-// errors.Is.
+// cancels the turn, and Session.Send, Runtime.Message, and Runtime.Stream
+// return an error that matches it with errors.Is.
 var ErrTurnTimeout = session.ErrTurnTimeout

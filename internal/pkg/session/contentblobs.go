@@ -45,9 +45,12 @@ func compactColumn(
 	query *repositories.Query,
 	raw string,
 ) (string, error) {
+	// Without blobs, compacted is raw itself or, for a document that already
+	// looks compacted, the literal envelope that keeps it from being read as
+	// one. Either way it is what gets written.
 	compacted, blobs := contentblob.Compact([]byte(raw))
 	if len(blobs) == 0 {
-		return raw, nil
+		return string(compacted), nil
 	}
 
 	rows := make([]*models.ContentBlob, 0, len(blobs))

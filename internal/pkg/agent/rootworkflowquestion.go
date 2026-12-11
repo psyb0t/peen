@@ -128,10 +128,6 @@ func validRootWorkflowQuestion(input workflowToolPhaseInput) bool {
 		return false
 	}
 
-	if _, err := optionalWaitTimeout(arguments.Timeout); err != nil {
-		return false
-	}
-
 	answer := input.State.Wait.Answer
 
 	return arguments.Question == input.State.Wait.Question &&

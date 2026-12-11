@@ -10,7 +10,9 @@
 //     matches `main.go` and `cmd/app/main.go`.
 //   - `?` matches one character other than `/`.
 //   - `[abc]`, `[a-z]`, and `[!abc]` or `[^abc]` match one character from, or
-//     not from, the set. They never match `/`.
+//     not from, the set. They never match `/`: a negated set excludes it, a
+//     positive set leaves a literal `/` out, and a positive range that spans
+//     `/` is refused.
 //   - `{a,b}` matches either alternative, and alternatives may nest.
 //   - `\` makes the next character literal.
 //
@@ -48,7 +50,7 @@ const (
 // A pattern with an unclosed `[` or `{`, or a trailing `\`, fails with
 // commerr.ErrValidationFailed.
 func Compile(pattern string) (*regexp.Regexp, error) {
-	parsed := parser{pattern: pattern}
+	parsed := parser{pattern: pattern, escapedAt: -1}
 
 	body, err := parsed.sequence(false)
 	if err != nil {
@@ -88,6 +90,12 @@ func Match(pattern string, path string) bool {
 type parser struct {
 	pattern string
 	index   int
+
+	// groupDepth is how many brace groups the parser is inside.
+	groupDepth int
+	// escapedAt is the index of the last byte read as an escaped literal, or
+	// -1 when none was.
+	escapedAt int
 }
 
 // sequence reads pattern text up to the end, or inside a brace group up to the
@@ -144,12 +152,16 @@ func (p *parser) element() (string, error) {
 		}
 
 		p.index += 2
+		p.escapedAt = p.index - 1
 
-		return regexp.QuoteMeta(string(p.pattern[p.index-1])), nil
+		return regexp.QuoteMeta(p.pattern[p.index-1 : p.index]), nil
 	default:
 		p.index++
 
-		return regexp.QuoteMeta(string(character)), nil
+		// The byte is copied as it is. Converting a byte to a string would
+		// read it as a code point and rewrite every byte of a non-ASCII
+		// character into a different character.
+		return regexp.QuoteMeta(p.pattern[p.index-1 : p.index]), nil
 	}
 }
 
@@ -163,7 +175,7 @@ func (p *parser) star() string {
 		return anyInSegment
 	}
 
-	startsSegment := p.index == 0 || isSegmentStart(p.pattern[p.index-1])
+	startsSegment := p.index == 0 || p.followsSegmentStart()
 	endsSegment := p.index+2 < len(p.pattern) &&
 		p.pattern[p.index+2] == separator
 
@@ -178,10 +190,21 @@ func (p *parser) star() string {
 	return anyText
 }
 
-// isSegmentStart reports whether the character before a `**` starts a new
-// segment: a separator, or the start of a brace alternative.
-func isSegmentStart(previous byte) bool {
-	return previous == separator || previous == '{' || previous == ','
+// followsSegmentStart reports whether the byte before a `**` starts a new
+// segment: a separator, or the `{` or `,` that opens a brace alternative.
+// Outside a brace group, or when escaped, `{` and `,` are plain text.
+func (p *parser) followsSegmentStart() bool {
+	previousIndex := p.index - 1
+	previous := p.pattern[previousIndex]
+
+	if previous == separator {
+		return true
+	}
+
+	opensAlternative := previous == '{' || previous == ','
+
+	return opensAlternative && p.groupDepth > 0 &&
+		p.escapedAt != previousIndex
 }
 
 // class reads a bracket expression. Its members are kept literal except for
@@ -197,24 +220,24 @@ func (p *parser) class() (string, error) {
 		p.index++
 	}
 
-	var members strings.Builder
+	var (
+		members strings.Builder
+		scan    classScan
+	)
 
 	for first := true; p.index < len(p.pattern); first = false {
-		character := p.pattern[p.index]
-		if character == ']' && !first {
+		if p.pattern[p.index] == ']' && !first {
 			p.index++
 
 			return opening + members.String() + classEnd, nil
 		}
 
-		if character == '\\' && p.index+1 < len(p.pattern) {
-			p.index++
-			character = p.pattern[p.index]
+		member, err := p.classMemberAt(opening == classStart, &scan)
+		if err != nil {
+			return "", err
 		}
 
-		members.WriteString(classMember(character))
-
-		p.index++
+		members.WriteString(member)
 	}
 
 	return "", ctxerrors.Wrapf(
@@ -224,13 +247,87 @@ func (p *parser) class() (string, error) {
 	)
 }
 
+// classMemberAt reads the member at the current index and returns the text it
+// adds to the expression. In a positive set the scan keeps the separator out.
+func (p *parser) classMemberAt(
+	positive bool,
+	scan *classScan,
+) (string, error) {
+	character := p.pattern[p.index]
+	escaped := false
+
+	if character == '\\' && p.index+1 < len(p.pattern) {
+		p.index++
+		character = p.pattern[p.index]
+		escaped = true
+	}
+
+	p.index++
+
+	if !positive {
+		return classMember(character), nil
+	}
+
+	isRangeOperator := !escaped && character == '-' &&
+		p.index < len(p.pattern) && p.pattern[p.index] != ']'
+
+	keep, err := scan.member(character, isRangeOperator)
+	if err != nil {
+		return "", err
+	}
+
+	if !keep {
+		return "", nil
+	}
+
+	return classMember(character), nil
+}
+
+// classScan follows the members of a positive bracket set so it can keep the
+// separator out of it.
+type classScan struct {
+	low     byte
+	hasLow  bool
+	inRange bool
+}
+
+// member records one member of a positive set. It reports whether the member
+// belongs in the expression: a literal separator does not. A range that
+// spans the separator fails with commerr.ErrValidationFailed.
+func (c *classScan) member(character byte, isRangeOperator bool) (bool, error) {
+	if isRangeOperator && c.hasLow && !c.inRange {
+		c.inRange = true
+
+		return true, nil
+	}
+
+	if c.inRange {
+		c.inRange = false
+		c.hasLow = false
+
+		if c.low <= separator && character >= separator {
+			return false, ctxerrors.Wrap(
+				commerr.ErrValidationFailed,
+				"bracket range includes the path separator",
+			)
+		}
+
+		return true, nil
+	}
+
+	c.low = character
+	c.hasLow = true
+
+	return character != separator, nil
+}
+
 // classMember escapes one bracket member. A hyphen stays a range operator.
 func classMember(character byte) string {
 	switch character {
 	case '\\', ']', '[', '^':
-		return `\` + string(character)
+		return `\` + string([]byte{character})
 	default:
-		return string(character)
+		return string([]byte{character})
 	}
 }
 
@@ -238,6 +335,9 @@ func classMember(character byte) string {
 func (p *parser) group() (string, error) {
 	start := p.index
 	p.index++
+	p.groupDepth++
+
+	defer func() { p.groupDepth-- }()
 
 	alternatives := make([]string, 0)
 

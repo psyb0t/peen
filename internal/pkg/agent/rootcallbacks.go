@@ -241,6 +241,12 @@ func (c *rootWorkflowCallbacks) restoreCallbackScope(
 		return nil, ctxerrors.Wrap(err, "construct shared root callbacks")
 	}
 
+	// The rebuilt scope replaces the old one, which keeps the turn slot but
+	// must not leave its deadline timer armed.
+	if slot.current != nil && slot.current.prepared != nil {
+		slot.current.prepared.stopDeadline()
+	}
+
 	slot.current = &rootCallbackScope{
 		prepared: prepared, directory: directory,
 		revision: claim.ControlRevision,

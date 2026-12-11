@@ -11,8 +11,8 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/runtimecontext"
 )
 
-// ListJobs reports this session's jobs, oldest first, bounded by
-// Limits.MaxListJobs.
+// ListJobs reports this session's jobs, oldest first. Over
+// Limits.MaxListJobs it keeps the newest ones and sets Truncated.
 func (e *JobExecutor) ListJobs(
 	_ context.Context,
 	input ListJobsInput,
@@ -30,15 +30,17 @@ func (e *JobExecutor) ListJobs(
 		summaries = append(summaries, jobSummaryFrom(snapshot))
 	}
 
-	sort.Slice(summaries, func(i, j int) bool {
+	sort.SliceStable(summaries, func(i, j int) bool {
 		return summaries[i].StartedAt.Before(summaries[j].StartedAt)
 	})
 
 	truncated := false
 
+	// Over the bound the newest jobs are kept, still oldest first, so a job
+	// the model just started is never the one left out.
 	limit := e.Limits().MaxListJobs
 	if len(summaries) > limit {
-		summaries = summaries[:limit]
+		summaries = summaries[len(summaries)-limit:]
 		truncated = true
 	}
 
@@ -147,7 +149,7 @@ func (e *JobExecutor) WaitJob(
 		return WaitJobOutput{JobID: input.JobID}, nil
 	}
 
-	waitForJob(ctx, job, bound)
+	waitUntilDone(ctx, job, bound)
 
 	return jobWaitOutput(job, input, e.Limits().MaxReadJobOutputLines), nil
 }

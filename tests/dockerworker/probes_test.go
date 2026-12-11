@@ -15,6 +15,7 @@ set -u
 uid="$(id -u)"
 gid="$(id -g)"
 username="$(id -un)"
+groups="$(id -G)"
 
 sudo_allowed=false
 if sudo -n true >/dev/null 2>&1; then
@@ -51,10 +52,14 @@ if [ -d "$PEEN_PROBE_SOCKET_ROOT" ]; then
     socket_root_entries="$(ls -1 "$PEEN_PROBE_SOCKET_ROOT" 2>/dev/null | wc -l | tr -d ' ')"
 fi
 
-network_reachable=false
-if timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' >/dev/null 2>&1; then
-    network_reachable=true
-fi
+# The probe looks at the container's own interfaces, not at the internet, so
+# an offline host cannot make a container that has a network look sealed.
+network_interfaces=0
+for interface in /sys/class/net/*; do
+    if [ -e "$interface" ] && [ "$(basename "$interface")" != "lo" ]; then
+        network_interfaces=$((network_interfaces + 1))
+    fi
+done
 
 config_writable=false
 if touch "$PEEN_CONFIG_DIR/probe-write" >/dev/null 2>&1; then
@@ -73,12 +78,12 @@ fi
 
 touch "$PEEN_PROBE_OWNED_FILE"
 
-printf '{"uid":%s,"gid":%s,"username":"%s","sudoAllowed":%s,"dockerSocketPresent":%s,"configReadable":%s,"configWritable":%s,"learnedReadable":%s,"learnedWritable":%s,"stateSecretVisible":%s,"foreignSocketVisible":%s,"sessionSocketVisible":%s,"socketRootEntries":%s,"networkReachable":%s}\n' \
-    "$uid" "$gid" "$username" \
+printf '{"uid":%s,"gid":%s,"username":"%s","groups":"%s","sudoAllowed":%s,"dockerSocketPresent":%s,"configReadable":%s,"configWritable":%s,"learnedReadable":%s,"learnedWritable":%s,"stateSecretVisible":%s,"foreignSocketVisible":%s,"sessionSocketVisible":%s,"socketRootEntries":%s,"networkInterfaces":%s}\n' \
+    "$uid" "$gid" "$username" "$groups" \
     "$sudo_allowed" "$docker_socket_present" "$config_readable" \
     "$config_writable" "$learned_readable" "$learned_writable" \
     "$state_secret_visible" "$foreign_socket_visible" \
-    "$session_socket_visible" "$socket_root_entries" "$network_reachable" \
+    "$session_socket_visible" "$socket_root_entries" "$network_interfaces" \
     > "$PEEN_PROBE_RESULT"
 `
 
@@ -135,6 +140,7 @@ type probeResult struct {
 	UID                  int    `json:"uid"`
 	GID                  int    `json:"gid"`
 	Username             string `json:"username"`
+	Groups               string `json:"groups"`
 	SudoAllowed          bool   `json:"sudoAllowed"`
 	DockerSocketPresent  bool   `json:"dockerSocketPresent"`
 	ConfigReadable       bool   `json:"configReadable"`
@@ -145,5 +151,5 @@ type probeResult struct {
 	ForeignSocketVisible bool   `json:"foreignSocketVisible"`
 	SessionSocketVisible bool   `json:"sessionSocketVisible"`
 	SocketRootEntries    int    `json:"socketRootEntries"`
-	NetworkReachable     bool   `json:"networkReachable"`
+	NetworkInterfaces    int    `json:"networkInterfaces"`
 }

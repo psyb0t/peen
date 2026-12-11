@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime/debug"
 	"sort"
 
 	"github.com/google/uuid"
@@ -417,6 +418,12 @@ func recoveredChildDefinition(
 		)
 	}
 
+	// An unrestricted child is stored as an empty list, and no definition can
+	// produce an empty ceiling, which would mean no tools.
+	if len(allowedTools) == 0 {
+		allowedTools = nil
+	}
+
 	return childDefinition{
 		name: stored.Name, instructions: stored.Instructions,
 		allowedTools: allowedTools, kind: string(stored.Definition),
@@ -461,26 +468,37 @@ func (r *Runtime) recoveredChildExecutor(
 	return jobExecutor, nil
 }
 
+// endPanickedRecoveredChild logs a recovered panic with its value and stack,
+// and ends the child's run when it is still running.
+func (r *Runtime) endPanickedRecoveredChild(
+	child recoveredChild,
+	recovered any,
+) {
+	runtimecontext.Logger(child.ctx).Error("child recovery panicked",
+		"panic", recovered,
+		"stack", string(debug.Stack()))
+
+	if child.run.Snapshot().State != AgentRunStateRunning {
+		return
+	}
+
+	r.endChildAgentRun(
+		child.ctx,
+		child.launch.registry,
+		child.sink,
+		child.run,
+		nil,
+		ctxerrors.Wrap(
+			commerr.ErrInvalidState,
+			"child recovery panicked",
+		),
+	)
+}
+
 func (r *Runtime) superviseRecoveredChild(child recoveredChild) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			runtimecontext.Logger(child.ctx).Error("child recovery panicked")
-
-			if child.run.Snapshot().State != AgentRunStateRunning {
-				return
-			}
-
-			r.endChildAgentRun(
-				child.ctx,
-				child.launch.registry,
-				child.sink,
-				child.run,
-				nil,
-				ctxerrors.Wrap(
-					commerr.ErrInvalidState,
-					"child recovery panicked",
-				),
-			)
+			r.endPanickedRecoveredChild(child, recovered)
 		}
 	}()
 

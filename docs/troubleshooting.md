@@ -27,6 +27,7 @@ Startup names the variable and the value it rejected, and `peen start` prints th
 | `image <name> is missing` | The pinned image is not on this machine. | `peen setup` |
 | `has mode <n>, want <m>` | A configuration file or directory is too open. | Run the `chmod` the message gives. |
 | `produces a <n> byte socket path, over the 107 byte limit` | The worker socket directory path is too long. | Set `PEEN_WORKER_SOCKET_DIR` to a [shorter directory](configuration.md#worker-sockets). |
+| `PEEN_WORKER_SOCKET_DIR must be absolute` or `PEEN_WORKER_SOCKET_DIR must not be, contain, or sit inside` the configuration directory | The worker socket directory is a relative path, or overlaps `PEEN_CONFIG_DIR`, which every Docker worker receives. | Set it to an absolute path outside the configuration directory. See [worker sockets](configuration.md#worker-sockets). |
 | A database schema error that names files to delete | Before 1.0, Peen refuses a database from an earlier schema. | Follow [durable state and mounts](deployment.md#durable-state-and-mounts), which lists the files. |
 | The config and state directories overlap | `PEEN_CONFIG_DIR` and `PEEN_STATE_DIR` are equal, or one is inside the other. | Point them at [separate directories](configuration.md#directories). |
 | The metrics address is refused | `PEEN_METRICS_LISTEN_ADDRESS` is a wildcard or non-loopback address. | Use a loopback address such as `127.0.0.1:9090`. See [metrics](configuration.md#metrics). |
@@ -84,7 +85,7 @@ Error responses carry `{"code", "message"}`. These are the codes Peen adds to th
 | `TURN_CANCELLED` | WebSocket | The turn ended because its session was cancelled. |
 | `TURN_TIMEOUT` | WebSocket | The turn reached its overall deadline. Increase `timeoutSeconds` or `PEEN_TURN_TIMEOUT`. |
 | `OUTPUT_SCHEMA_INVALID` | WebSocket | The schema cannot compile without external resources or exceeds `PEEN_MAX_OUTPUT_SCHEMA_BYTES`. |
-| `USER_MESSAGE_QUEUE_FULL` | WebSocket | The active turn cannot accept another queued message. |
+| `USER_MESSAGE_QUEUE_FULL` | WebSocket | The active turn cannot accept another queued message, or the session already holds 64 `message.send` frames that have not finished. |
 | `AGENT_SPACE_NOT_ALLOWED` | REST | The deployment does not offer that agent space, and the response never names the ones it does. A reconfigure of the system session also answers this, because the system session's agent space cannot change. |
 | `AGENT_SPACE_CONFLICT` | REST, WebSocket | The request named an agent space other than the one its workspace's session runs in. The message names the current one. Leave the agent space out, name that one, or change it with [`POST /api/v1/session/reconfigure`](https://psyb0t.github.io/peen/api/reconfigure-session/). |
 | `SYSTEM_AGENT_OFF` | REST | A system session was requested while `PEEN_SYSTEM_AGENT` is off. |

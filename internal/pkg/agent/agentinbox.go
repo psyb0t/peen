@@ -168,12 +168,7 @@ func (i *agentInbox) unreadAcceptanceIDs() []*uuid.UUID {
 	i.mutex.Lock()
 	defer i.mutex.Unlock()
 
-	unread := i.queue.Len()
-	if unread > len(i.pendingIDs) {
-		return nil
-	}
-
-	return append([]*uuid.UUID(nil), i.pendingIDs[len(i.pendingIDs)-unread:]...)
+	return append([]*uuid.UUID(nil), i.pendingIDs...)
 }
 
 // arrival reports how many accepted messages no provider round has taken
@@ -203,12 +198,13 @@ func (i *agentInbox) close() []string {
 		return nil
 	}
 
-	unread := i.queue.Len()
-	if unread == 0 {
+	// A round drains the queue before its start hook records the messages,
+	// so pending, not the queue, holds every message the run never recorded.
+	if len(i.pending) == 0 {
 		return nil
 	}
 
-	return append([]string(nil), i.pending[len(i.pending)-unread:]...)
+	return append([]string(nil), i.pending...)
 }
 
 // deliveredInboxCount reports how many of the first pending messages close

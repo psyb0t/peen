@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"database/sql"
+	"net/http"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,11 @@ const (
 	outcomeCancelled = "cancelled"
 
 	unknownBuildValue = "unknown"
+	unknownTable      = "unknown"
+
+	// otherHTTPMethod is the method label for any method outside the
+	// standard set, so a client cannot invent label values.
+	otherHTTPMethod = "other"
 
 	buildSettingVCSRevision = "vcs.revision"
 
@@ -174,7 +180,9 @@ func (m *Metrics) HTTPStarted() {
 }
 
 // HTTPCompleted records one public HTTP request and removes it from the
-// in-flight gauge. route must be Echo's templated route, never a raw URL.
+// in-flight gauge. route must be Echo's templated route, never a raw URL. The
+// method comes from the client, before authentication, so any method outside
+// the standard set is recorded as otherHTTPMethod.
 func (m *Metrics) HTTPCompleted(
 	method string,
 	route string,
@@ -188,7 +196,7 @@ func (m *Metrics) HTTPCompleted(
 
 	labels := prometheus.Labels{
 		labelService: service,
-		labelMethod:  method,
+		labelMethod:  boundedHTTPMethod(method),
 		labelRoute:   route,
 		labelStatus:  status,
 		labelOutcome: outcome,
@@ -379,6 +387,8 @@ func (m *Metrics) Record(observation Observation) {
 	if observation.At.IsZero() {
 		observation.At = time.Now()
 	}
+
+	observation = nonNegative(observation)
 
 	m.apply(observation)
 
@@ -668,12 +678,61 @@ func buildIdentity() (string, string) {
 	return version, revision
 }
 
-func boundedTable(table string) string {
-	switch table {
-	case "sessions", "messages", "events", "turns", "context_snapshots",
-		"prompt_snapshots", "compactions":
-		return table
+func boundedHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
 	default:
-		return unknownBuildValue
+		return otherHTTPMethod
 	}
+}
+
+// databaseTables is every table of the schema. A table added to
+// internal/pkg/db/models goes here too, and TestEveryModelTableHasALabel fails
+// until it does.
+//
+//nolint:gochecknoglobals // A fixed allowlist of the schema's tables.
+var databaseTables = map[string]struct{}{
+	"agent_run_compactions":         {},
+	"agent_run_events":              {},
+	"agent_run_messages":            {},
+	"agent_runs":                    {},
+	"compactions":                   {},
+	"content_blobs":                 {},
+	"context_snapshots":             {},
+	"cron_jobs":                     {},
+	"cron_runs":                     {},
+	"events":                        {},
+	"execution_activities":          {},
+	"execution_events":              {},
+	"execution_inbox_messages":      {},
+	"execution_turn_leases":         {},
+	"executions":                    {},
+	"job_output_lines":              {},
+	"job_signal_requests":           {},
+	"jobs":                          {},
+	"messages":                      {},
+	"metric_observations":           {},
+	"model_calls":                   {},
+	"model_runs":                    {},
+	"prompt_snapshots":              {},
+	"session_agent_space_decisions": {},
+	"session_notices":               {},
+	"sessions":                      {},
+	"telegram_chats":                {},
+	"telegram_messages":             {},
+	"turn_opening_notices":          {},
+	"turns":                         {},
+	"worker_generations":            {},
+}
+
+// boundedTable keeps the table label to the tables Peen's schema owns, so a
+// statement on any other name cannot add a series.
+func boundedTable(table string) string {
+	if _, known := databaseTables[table]; known {
+		return table
+	}
+
+	return unknownTable
 }

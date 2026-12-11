@@ -168,6 +168,33 @@ func customTool(definition Tool) (elelem.Tool, error) {
 	}, nil
 }
 
+// schemaNameMapKeys hold a map from a name to a schema. The names are the
+// caller's own, so a name equal to `$ref` is a property, not a reference.
+//
+//nolint:gochecknoglobals // A fixed lookup table, not mutable state.
+var schemaNameMapKeys = map[string]struct{}{
+	"properties":        {},
+	"patternProperties": {},
+	"$defs":             {},
+	"definitions":       {},
+	"dependentSchemas":  {},
+}
+
+// schemaLiteralKeys hold data values, not schemas. An object inside one may
+// carry a `$ref` key without referencing anything.
+//
+//nolint:gochecknoglobals // A fixed lookup table, not mutable state.
+var schemaLiteralKeys = map[string]struct{}{
+	"enum":     {},
+	"const":    {},
+	"default":  {},
+	"examples": {},
+	"example":  {},
+}
+
+// hasSchemaRef reports whether a schema holds a `$ref` where a schema is
+// expected. A property named `$ref` and a `$ref` key inside an enum, default,
+// or example value are data and do not count.
 func hasSchemaRef(value any) bool {
 	switch object := value.(type) {
 	case map[string]any:
@@ -175,13 +202,36 @@ func hasSchemaRef(value any) bool {
 			return true
 		}
 
-		for _, child := range object {
-			if hasSchemaRef(child) {
+		for key, child := range object {
+			if hasSchemaRefIn(key, child) {
 				return true
 			}
 		}
 	case []any:
 		if slices.ContainsFunc(object, hasSchemaRef) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasSchemaRefIn(key string, child any) bool {
+	if _, literal := schemaLiteralKeys[key]; literal {
+		return false
+	}
+
+	if _, named := schemaNameMapKeys[key]; !named {
+		return hasSchemaRef(child)
+	}
+
+	byName, isMap := child.(map[string]any)
+	if !isMap {
+		return hasSchemaRef(child)
+	}
+
+	for _, schema := range byName {
+		if hasSchemaRef(schema) {
 			return true
 		}
 	}

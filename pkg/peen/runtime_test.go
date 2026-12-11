@@ -81,9 +81,9 @@ func TestNewInvalidOptions(t *testing.T) {
 	}
 }
 
-// TestRuntimeMessageRoundTrip and the other Runtime-constructing tests below
-// do not run in parallel: db.Open writes the internal repositories package's
-// process-global default handle, and running them concurrently races on it.
+// TestRuntimeMessageRoundTrip and the other tests below that build their
+// runtime with newTestRuntime do not run in parallel, because newTestRuntime
+// calls t.Chdir.
 func TestRuntimeMessageRoundTrip(t *testing.T) {
 	driver := elelemtest.NewScriptedDriver(
 		elelemtest.Text("first reply"),

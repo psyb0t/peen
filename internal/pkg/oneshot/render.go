@@ -109,7 +109,9 @@ func (r *structuredRenderer) render(frame controlclient.TurnFrame) error {
 		return ctxerrors.Wrap(err, "write structured output")
 	}
 
-	return nil
+	// The frame still goes to the detail stream, so JSONL output keeps every
+	// frame. The text renderer prints nothing for a frame without an error.
+	return r.details.render(frame)
 }
 
 func (r *structuredRenderer) finish() error {

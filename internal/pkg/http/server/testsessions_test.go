@@ -189,6 +189,9 @@ type testTurnRouter struct {
 	runtime  *testRuntime
 	runErr   error
 
+	// hold, when set, blocks every routed message until it is closed.
+	hold chan struct{}
+
 	// sessions records the session each routed turn named, so a routing test
 	// can assert the transport chose it rather than the message body.
 	sessions []uuid.UUID
@@ -238,9 +241,20 @@ func (r *testTurnRouter) RunReservedSessionMessage(
 ) (*agent.MessageRunResult, error) {
 	defer reservation.Release()
 
+	r.cancelMu.Lock()
 	r.sessions = append(r.sessions, reservation.SessionID())
+	r.cancelMu.Unlock()
+
 	if r.runErr != nil {
 		return nil, r.runErr
+	}
+
+	// A router with a hold keeps every message in flight until the test
+	// closes it, and answers without touching the runtime.
+	if r.hold != nil {
+		<-r.hold
+
+		return &agent.MessageRunResult{}, nil
 	}
 
 	return r.runtime.RunMessage(ctx, request, requestID, nil)
@@ -299,9 +313,9 @@ func (r *testTurnRouter) CancelSessionAgentRun(
 }
 
 // newTestServer builds a server for a handler test, supplying the control
-// registry and turn router when the test does not care about them. Production
-// New keeps requiring the dependencies, so these defaults never reach a
-// deployment.
+// registry, turn router, and workspace file service when the test does not
+// care about them. Production New requires every one of them, so these
+// defaults never reach a deployment.
 func newTestServer(deps Dependencies) (*Server, error) {
 	if deps.Sessions == nil {
 		deps.Sessions = &testSessionRegistry{
@@ -313,10 +327,16 @@ func newTestServer(deps Dependencies) (*Server, error) {
 	}
 
 	if deps.Turns == nil {
+		deps.Turns = &testTurnRouter{}
+
 		runtime, isTestRuntime := deps.Runtime.(*testRuntime)
 		if isTestRuntime {
 			deps.Turns = &testTurnRouter{runtime: runtime}
 		}
+	}
+
+	if deps.WorkspaceFiles == nil {
+		deps.WorkspaceFiles = testWorkspaceFileService{}
 	}
 
 	return New(deps)

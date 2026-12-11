@@ -55,7 +55,7 @@ func scrapeMetrics(t *testing.T) string {
 	return string(body)
 }
 
-// sessionObservations reads metrics.db from a copy of the container's file,
+// sessionObservations reads metrics.db from one consistent snapshot of the container's file,
 // the way an operator's own tool would read it.
 func sessionObservations(
 	t *testing.T,
@@ -64,12 +64,10 @@ func sessionObservations(
 	t.Helper()
 
 	directory := t.TempDir()
-	require.NoError(t, integrationInfra.CopyStateFiles(
+	require.NoError(t, integrationInfra.SnapshotStateDatabase(
 		t.Context(),
 		directory,
 		db.MetricsFileName,
-		db.MetricsFileName+"-wal",
-		db.MetricsFileName+"-shm",
 	))
 
 	storage, err := db.OpenMetricsStorage(
@@ -121,7 +119,7 @@ func TestAPIWorkerMetricsReachTheControllerAndMetricsDB(t *testing.T) {
 	sendSessionMessage(t, connection, workspace.sessionID, metricsMessage)
 	readFramesUntilTurnCompleted(t, connection)
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		scraped := scrapeMetrics(t)
 
 		return strings.Contains(scraped, "peen_model_requests_total{") &&
@@ -144,7 +142,7 @@ func TestAPIWorkerMetricsReachTheControllerAndMetricsDB(t *testing.T) {
 
 	var rows []*models.MetricObservation
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		rows = sessionObservations(t, workspace.sessionID.String())
 		kinds := observedKinds(rows)
 

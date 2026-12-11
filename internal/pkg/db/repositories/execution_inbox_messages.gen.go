@@ -218,7 +218,7 @@ type IExecutionInboxMessageDo interface {
 	UnderlyingDB() *gorm.DB
 	schema.Tabler
 
-	Deferred(sessionID uuid.UUID, state string, sourceState string, sourceKind string, limit int, offset int) (result []*models.ExecutionInboxMessage, err error)
+	Deferred(sessionID uuid.UUID, state string, completedState string, failedState string, sourceKind string, limit int, offset int) (result []*models.ExecutionInboxMessage, err error)
 	QueuedSlots(sessionID string, executionID string, state string) (result int64, err error)
 	CompletionBlockers(sessionID string, executionID string, state string, cutoff int64, completed string, failed string) (result int64, err error)
 }
@@ -229,21 +229,23 @@ type IExecutionInboxMessageDo interface {
 //	  ON source.id = inbox.execution_id
 //	  AND source.session_id = inbox.session_id
 //	WHERE inbox.session_id = @sessionID AND inbox.state = @state
-//	  AND source.state = @sourceState AND source.kind = @sourceKind
+//	  AND source.state IN (@completedState, @failedState)
+//	  AND source.kind = @sourceKind
 //	ORDER BY source.created_at ASC, source.id ASC,
 //	         inbox.sequence ASC, inbox.id ASC
 //	LIMIT @limit OFFSET @offset
-func (e executionInboxMessageDo) Deferred(sessionID uuid.UUID, state string, sourceState string, sourceKind string, limit int, offset int) (result []*models.ExecutionInboxMessage, err error) {
+func (e executionInboxMessageDo) Deferred(sessionID uuid.UUID, state string, completedState string, failedState string, sourceKind string, limit int, offset int) (result []*models.ExecutionInboxMessage, err error) {
 	var params []interface{}
 
 	var generateSQL strings.Builder
 	params = append(params, sessionID)
 	params = append(params, state)
-	params = append(params, sourceState)
+	params = append(params, completedState)
+	params = append(params, failedState)
 	params = append(params, sourceKind)
 	params = append(params, limit)
 	params = append(params, offset)
-	generateSQL.WriteString("SELECT inbox.* FROM execution_inbox_messages AS inbox INNER JOIN executions AS source ON source.id = inbox.execution_id AND source.session_id = inbox.session_id WHERE inbox.session_id = ? AND inbox.state = ? AND source.state = ? AND source.kind = ? ORDER BY source.created_at ASC, source.id ASC, inbox.sequence ASC, inbox.id ASC LIMIT ? OFFSET ? ")
+	generateSQL.WriteString("SELECT inbox.* FROM execution_inbox_messages AS inbox INNER JOIN executions AS source ON source.id = inbox.execution_id AND source.session_id = inbox.session_id WHERE inbox.session_id = ? AND inbox.state = ? AND source.state IN (?, ?) AND source.kind = ? ORDER BY source.created_at ASC, source.id ASC, inbox.sequence ASC, inbox.id ASC LIMIT ? OFFSET ? ")
 
 	var executeSQL *gorm.DB
 	executeSQL = e.UnderlyingDB().Raw(generateSQL.String(), params...).Find(&result) // ignore_security_alert

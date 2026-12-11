@@ -20,8 +20,8 @@ const (
 	// an answer that never fits the form is declined.
 	mcpElicitationAttempts = 3
 	// mcpElicitationMessageMaxBytes bounds the server's message, and
-	// mcpElicitationFieldMaxBytes each field title and description, in the
-	// question the user sees.
+	// mcpElicitationFieldMaxBytes each field name, type, choice list, title
+	// and description, in the question the user sees.
 	mcpElicitationMessageMaxBytes = 4096
 	mcpElicitationFieldMaxBytes   = 256
 	// mcpElicitationMaxFields bounds the fields a form may ask for.
@@ -320,7 +320,8 @@ func newMCPElicitationQuestion(
 	}
 
 	if len(names) == 1 {
-		question.Single = names[0]
+		question.Single = workflowUTF8Prefix(names[0],
+			mcpElicitationFieldMaxBytes)
 	}
 
 	for _, name := range names {
@@ -330,10 +331,13 @@ func newMCPElicitationQuestion(
 		}, " "))
 
 		question.Fields = append(question.Fields, mcpElicitationField{
-			Name: name, Type: property.Type,
+			Name: workflowUTF8Prefix(name, mcpElicitationFieldMaxBytes),
+			Type: workflowUTF8Prefix(property.Type,
+				mcpElicitationFieldMaxBytes),
 			Required: slices.Contains(schema.Required, name),
-			Choices: strings.Join(property.choices(),
-				mcpElicitationEnumJoin),
+			Choices: workflowUTF8Prefix(
+				strings.Join(property.choices(), mcpElicitationEnumJoin),
+				mcpElicitationFieldMaxBytes),
 			Description: workflowUTF8Prefix(description,
 				mcpElicitationFieldMaxBytes),
 		})
@@ -524,6 +528,10 @@ func validateMCPElicitationNumber(
 	number, isNumber := value.(float64)
 	if !isNumber {
 		return "must be a number"
+	}
+
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return "must be a finite number"
 	}
 
 	if property.Type == mcpSchemaTypeInteger && number != math.Trunc(number) {

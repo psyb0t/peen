@@ -63,9 +63,6 @@ func TestAttachAndFinishAreScopedToRunningRun(t *testing.T) {
 	require.ErrorIs(t, store.FinishRun(t.Context(), run.ID,
 		models.CronRunStateFailed, "private provider error", finished),
 		commerr.ErrValidationFailed)
-	require.ErrorIs(t, store.FinishRun(t.Context(), run.ID,
-		models.CronRunStateFailed, ErrorRunFailed,
-		run.ScheduledAt.Add(-time.Second)), commerr.ErrValidationFailed)
 	require.NoError(t, store.FinishRun(t.Context(), run.ID,
 		models.CronRunStateCompleted, "", finished))
 	require.NoError(t, store.FinishRun(t.Context(), run.ID,
@@ -133,4 +130,26 @@ func TestMutationsDoNotChangeAnotherRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, running, 1)
 	assert.Equal(t, untouched.ID, running[0].ID)
+}
+
+// The wall clock can step backwards while a run is in flight. The turn still
+// ended, so the run must settle, with the finish time held at the start time.
+func TestFinishRunClampsAFinishTimeBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	store, _ := testStore(t)
+	run := testRun("nightlyReport", 10)
+	claimed, err := store.ClaimRun(t.Context(), run)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	require.NoError(t, store.FinishRun(t.Context(), run.ID,
+		models.CronRunStateCompleted, "",
+		run.StartedAt.Add(-time.Hour)))
+
+	stored, err := store.LastRun(t.Context(), run.JobName)
+	require.NoError(t, err)
+	assert.Equal(t, models.CronRunStateCompleted, stored.State)
+	require.NotNil(t, stored.FinishedAt)
+	assert.True(t, stored.FinishedAt.Equal(*run.StartedAt),
+		"finished at %s, started at %s", stored.FinishedAt, run.StartedAt)
 }

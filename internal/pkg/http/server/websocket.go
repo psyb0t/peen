@@ -165,11 +165,51 @@ func (s *Server) handleWebSocketMessage(
 		"event_type", string(event.Type),
 	)
 
-	reservation := s.deps.Turns.ReserveSessionMessage(sessionID)
-
-	go s.runWebSocketMessage(ctx, reservation, request, requestID, event.ID)
+	s.startWebSocketMessage(ctx, client.ID(), sessionID, request, requestID,
+		event.ID)
 
 	return nil
+}
+
+// startWebSocketMessage reserves the message's place in its session's line
+// and runs it on its own goroutine. A session that already has
+// webSocketMaxPendingMessages in flight refuses the frame on the sending
+// socket, so a client cannot make the controller hold an unbounded number of
+// decoded requests.
+func (s *Server) startWebSocketMessage(
+	ctx context.Context,
+	clientID uuid.UUID,
+	sessionID uuid.UUID,
+	request agent.MessageRequest,
+	requestID uuid.UUID,
+	eventID uuid.UUID,
+) {
+	if !s.pendingMessages.acquire(sessionID) {
+		ctxscope.GetLogger(ctx).Warn("websocket message rejected",
+			"reason", "too_many_pending_messages")
+		s.broadcastWebSocketFailureToClient(
+			ctx,
+			clientID,
+			&sessionID,
+			requestID,
+			eventID,
+			newWebSocketMessageFailure(
+				ErrorCodeUserMessageQueueFull,
+				userMessageQueueFullError().Message,
+				"",
+			),
+		)
+
+		return
+	}
+
+	reservation := s.deps.Turns.ReserveSessionMessage(sessionID)
+
+	go func() {
+		defer s.pendingMessages.release(sessionID)
+
+		s.runWebSocketMessage(ctx, reservation, request, requestID, eventID)
+	}()
 }
 
 // rejectWebSocketMessageWithoutID answers a message.send that carries no id
@@ -661,7 +701,8 @@ func messageSendDataToRequest(
 	if data.To != nil {
 		to, err := uuid.Parse(*data.To)
 		if err != nil {
-			return agent.MessageRequest{}, ctxerrors.Wrap(err, "parse to")
+			return agent.MessageRequest{}, ctxerrors.Wrap(
+				errors.Join(commerr.ErrValidationFailed, err), "parse to")
 		}
 
 		request.To = &to

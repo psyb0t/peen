@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -47,6 +49,37 @@ func (e *Executor) readRegularFile(name string, maximum int64) (
 	}
 
 	return content, info.Mode().Perm(), nil
+}
+
+// hashRegularFile streams a regular file of any size through SHA-256, so a
+// stale-content check never has to hold the file in memory or stay under a
+// size bound meant for new content.
+func (e *Executor) hashRegularFile(name string) (string, fs.FileMode, error) {
+	file, err := e.filesystem.Open(name)
+	if err != nil {
+		return "", 0, wrapPathError(err, "open file")
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		return "", 0, errors.Join(err, file.Close())
+	}
+
+	if !info.Mode().IsRegular() {
+		return "", 0, errors.Join(ctxerrors.Wrap(
+			ErrNotRegularFile,
+			"hash file",
+		), file.Close())
+	}
+
+	hasher := sha256.New()
+	_, copyErr := io.Copy(hasher, file)
+
+	if err := errors.Join(copyErr, file.Close()); err != nil {
+		return "", 0, ctxerrors.Wrap(err, "hash filesystem file")
+	}
+
+	return hex.EncodeToString(hasher.Sum(nil)), info.Mode().Perm(), nil
 }
 
 func (e *Executor) writeFileAtomic(

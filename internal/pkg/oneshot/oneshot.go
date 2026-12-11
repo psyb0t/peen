@@ -456,6 +456,9 @@ func (q *questionHandler) startReader(ctx context.Context) {
 
 	go func() {
 		defer recoverWorker(ctx, "answer reader")
+		// Closing the channel tells a question asked after the input ended
+		// that nothing will answer it.
+		defer close(q.lines)
 
 		for {
 			text, err := reader.ReadString('\n')
@@ -502,12 +505,21 @@ func (q *questionHandler) answer(
 		logger.Warn("writing the answer prompt failed", "err", err)
 	}
 
-	var line answerLine
+	var (
+		line      answerLine
+		isReading bool
+	)
 
 	select {
 	case <-ctx.Done():
 		return
-	case line = <-q.lines:
+	case line, isReading = <-q.lines:
+	}
+
+	if !isReading {
+		q.refuse(ctx)
+
+		return
 	}
 
 	if line.err != nil && !errors.Is(line.err, io.EOF) {

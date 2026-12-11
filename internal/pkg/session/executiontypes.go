@@ -60,8 +60,6 @@ const (
 	ExecutionEventTypeCreated        ExecutionEventType = "execution.created"
 	ExecutionEventTypePaused         ExecutionEventType = "execution.paused"
 	ExecutionEventTypeResumed        ExecutionEventType = "execution.resumed"
-	ExecutionEventTypeStarted        ExecutionEventType = "execution.started"
-	ExecutionEventTypeCheckpoint     ExecutionEventType = "execution.checkpoint"
 	ExecutionEventTypeCompleted      ExecutionEventType = "execution.completed"
 	ExecutionEventTypeFailed         ExecutionEventType = "execution.failed"
 	ExecutionEventTypeCancelled      ExecutionEventType = "execution.cancelled"

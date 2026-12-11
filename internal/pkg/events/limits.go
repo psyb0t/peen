@@ -59,8 +59,12 @@ func (l Limits) Validate(summary string, data json.RawMessage) error {
 }
 
 // TruncateToRuneBoundary cuts text to at most maxBytes without leaving half of
-// a multi-byte character at the end.
+// a multi-byte character at the end. A bound of zero or less gives "".
 func TruncateToRuneBoundary(text string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+
 	if len(text) <= maxBytes {
 		return text
 	}

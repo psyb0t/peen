@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/psyb0t/peen/tests/testinfra"
 	"github.com/stretchr/testify/assert"
@@ -62,6 +63,7 @@ func TestControlSurfaceRecoversADroppedSocketMidTurn(t *testing.T) {
 	awaitProviderCompletionHold(t, hold)
 
 	dropBrowserWebSocket(ctx, t)
+	awaitBrowserSocketReopened(ctx, t)
 
 	browserAction(ctx, t, browserActionWaitForElement, map[string]any{
 		browserSelectorKey: browserSelectorSocketOpen,
@@ -91,6 +93,33 @@ func installBrowserSocketCapture(ctx context.Context, t *testing.T) {
 
 	result := browserEvalStringResult(ctx, t, browserEvalInstallSocketCapture)
 	require.Contains(t, []string{"installed", "already-installed"}, result)
+}
+
+// awaitBrowserSocketReopened waits until the page has opened a second socket
+// after the drop and that socket is open, so the test proves a reconnect and
+// not just the connected label that was already on the page.
+func awaitBrowserSocketReopened(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	deadline := time.Now().Add(browserRequestTimeout)
+	for time.Now().Before(deadline) {
+		data := browserAction(ctx, t, browserActionEval, map[string]any{
+			browserExpressionKey: browserEvalSocketReopened,
+		})
+
+		result := struct {
+			Result bool `json:"result"`
+		}{}
+		require.NoError(t, json.Unmarshal(data, &result))
+
+		if result.Result {
+			return
+		}
+
+		time.Sleep(browserPollInterval)
+	}
+
+	require.Fail(t, "the page never opened a second WebSocket after the drop")
 }
 
 // dropBrowserWebSocket closes the most recently captured WebSocket from the

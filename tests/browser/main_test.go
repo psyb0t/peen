@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -121,8 +122,13 @@ func startBrowser(ctx context.Context) (testcontainers.Container, *browserClient
 		)
 		defer cancelCleanup()
 
+		// The port was reserved and released before the container was
+		// created, so the browser's own log is the way to tell a taken port
+		// from a browser that failed to start.
 		return nil, nil, errors.Join(
-			ctxerrors.Wrap(err, "wait for Stealthy browser readiness"),
+			ctxerrors.Wrapf(err,
+				"wait for Stealthy browser readiness, its log:\n%s",
+				browserLogTail(cleanupContext, browser)),
 			wrapOptionalError(
 				browser.Terminate(cleanupContext),
 				"terminate failed Stealthy browser container",
@@ -169,4 +175,21 @@ func wrapOptionalError(err error, message string) error {
 func writeTestMainError(stage string, err error) {
 	// TestMain cannot return an error, and a write failure cannot be recovered.
 	_, _ = fmt.Fprintln(os.Stderr, stage+":", err)
+}
+
+// browserLogTail returns the browser container's log, or the reason it could
+// not be read.
+func browserLogTail(ctx context.Context, browser testcontainers.Container) string {
+	logs, err := browser.Logs(ctx)
+	if err != nil {
+		return "unavailable: " + err.Error()
+	}
+	defer func() { _ = logs.Close() }()
+
+	content, err := io.ReadAll(logs)
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+
+	return string(content)
 }

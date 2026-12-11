@@ -38,7 +38,6 @@ const (
 
 	MethodCreateModelRun         Method = "modelRun.create"
 	MethodFinalizeModelRun       Method = "modelRun.finalize"
-	MethodGetModelRun            Method = "modelRun.get"
 	MethodListModelRuns          Method = "modelRun.list"
 	MethodCreateModelCall        Method = "modelCall.create"
 	MethodFinalizeModelCall      Method = "modelCall.finalize"

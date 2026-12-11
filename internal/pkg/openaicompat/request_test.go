@@ -58,11 +58,19 @@ func TestCompletionRejectsMalformedBodies(t *testing.T) {
 func assertRejected(t *testing.T, body string) {
 	t.Helper()
 
+	// The runner opens a new session, so it builds the history the way
+	// control.Conversation does and runs no turn when that build fails.
 	called := false
 	h := testHandler(t, testDependencies(func(
-		context.Context,
-		control.ConversationRequest,
+		_ context.Context,
+		request control.ConversationRequest,
 	) (*control.ConversationResult, error) {
+		if request.CreatedMessage != nil {
+			if _, err := request.CreatedMessage(); err != nil {
+				return nil, err
+			}
+		}
+
 		called = true
 
 		return testResult(), nil

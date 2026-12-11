@@ -6,6 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -389,6 +392,202 @@ func TestEnsureRunningRequiresAStateDirectory(t *testing.T) {
 		ReadyTimeout: testReadyTimeout,
 	})
 	require.ErrorIs(t, err, commerr.ErrRequiredFieldNotSet)
+}
+
+// An unset readiness timeout is a caller mistake. It is refused before a
+// controller is started, not after.
+func TestEnsureRunningValidatesTheReadyTimeoutBeforeStarting(t *testing.T) {
+	t.Parallel()
+
+	client := newTestClient(t, http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	))
+
+	started := false
+
+	err := client.EnsureRunning(t.Context(), controlclient.LaunchOptions{
+		StateDirectory: t.TempDir(),
+		StartController: func(context.Context, string) error {
+			started = true
+
+			return nil
+		},
+	})
+	require.ErrorIs(t, err, commerr.ErrValidationFailed)
+	assert.False(t, started, "no controller may start for an invalid call")
+}
+
+// A command waiting on another command's start attempt can be cancelled.
+func TestEnsureRunningStopsWaitingForTheStartLockWhenTheContextEnds(
+	t *testing.T,
+) {
+	t.Parallel()
+
+	client := newTestClient(t, http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	))
+	stateDirectory := t.TempDir()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	holderDone := make(chan struct{})
+
+	t.Cleanup(func() {
+		close(release)
+		<-holderDone
+	})
+
+	go func() {
+		defer close(holderDone)
+
+		_ = client.EnsureRunning(context.Background(),
+			controlclient.LaunchOptions{
+				StateDirectory: stateDirectory,
+				ReadyTimeout:   testReadyTimeout,
+				StartController: func(context.Context, string) error {
+					close(entered)
+					<-release
+
+					return commerr.ErrCancelled
+				},
+			})
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first start attempt did not begin")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	waiter := make(chan error, 1)
+
+	go func() {
+		waiter <- client.EnsureRunning(ctx, controlclient.LaunchOptions{
+			StateDirectory: stateDirectory,
+			ReadyTimeout:   testReadyTimeout,
+			StartController: func(context.Context, string) error {
+				t.Error("the waiting command must not start a controller")
+
+				return commerr.ErrCancelled
+			},
+		})
+	}()
+
+	select {
+	case err := <-waiter:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lock wait ignored the context")
+	}
+}
+
+func writeControllerScript(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "peen")
+	//nolint:gosec // The test runs this file, so it must be executable.
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700))
+
+	return path
+}
+
+// A controller that refuses to start says why on its stderr. The command that
+// started it reports that, not a readiness timeout.
+func TestEnsureRunningReportsAControllerThatExitsBeforeItIsReady(
+	t *testing.T,
+) {
+	t.Parallel()
+
+	client := newTestClient(t, http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	))
+	executable := writeControllerScript(t,
+		"echo 'refusing to start: bad setting' >&2\nexit 3\n")
+	started := time.Now()
+
+	err := client.EnsureRunning(t.Context(), controlclient.LaunchOptions{
+		StateDirectory: t.TempDir(),
+		ReadyTimeout:   20 * time.Second,
+		Executable:     executable,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refusing to start: bad setting")
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(started), 10*time.Second)
+}
+
+// A controller that is still running but not answering is a timeout, and the
+// error names the file its output goes to.
+func TestEnsureRunningNamesTheControllerLogOnATimeout(t *testing.T) {
+	t.Parallel()
+
+	client := newTestClient(t, http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	))
+	executable := writeControllerScript(t, "sleep 3\n")
+	stateDirectory := t.TempDir()
+
+	err := client.EnsureRunning(t.Context(), controlclient.LaunchOptions{
+		StateDirectory: stateDirectory,
+		ReadyTimeout:   300 * time.Millisecond,
+		Executable:     executable,
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(),
+		filepath.Join(stateDirectory, "controller.log"))
+}
+
+// ListSessions follows the pages to the end, so a command that prints the
+// list or counts it sees every session.
+func TestListSessionsFollowsEveryPage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		total    = 5
+		pageSize = 2
+	)
+
+	var requests atomic.Int32
+
+	client := newTestClient(t, http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+
+			offset, err := strconv.Atoi(r.URL.Query().Get("offset"))
+			if err != nil {
+				offset = 0
+			}
+
+			end := min(offset+pageSize, total)
+			items := make([]api.Session, 0, pageSize)
+
+			for index := offset; index < end; index++ {
+				items = append(items, api.Session{Id: uuid.New()})
+			}
+
+			//nolint:gosec // The test pages hold a handful of rows.
+			writeJSON(t, w, api.SessionPage{
+				Items: items, Limit: pageSize, Offset: int32(offset),
+				HasMore: end < total,
+			})
+		},
+	))
+
+	page, err := client.ListSessions(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, page.Items, total)
+	assert.False(t, page.HasMore)
+	assert.EqualValues(t, 3, requests.Load())
 }
 
 func TestReconfigureSessionSendsTheSessionAndDecision(t *testing.T) {

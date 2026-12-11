@@ -381,7 +381,11 @@ func (r *Runtime) startChildLaunch(
 	); err != nil {
 		r.endChildAgentRun(runCtx, prepared.registry, sink, run, nil, err)
 
-		return launchAgentOutput{}, err
+		// The run was registered and ended, so its failure notice names it.
+		// The launcher gets the same ID, to tell that notice from a run it
+		// never started.
+		return launchAgentOutput{}, ctxerrors.Wrapf(err,
+			"open agent run %s", run.ID)
 	}
 
 	go r.superviseChildAgent(runCtx, deps, prepared, run, sink, task)

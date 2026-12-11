@@ -17,6 +17,10 @@ import (
 const (
 	defaultToolCallsJSON = "[]"
 
+	// turnFinalizeFailedDetail is the failure a turn records when its own
+	// final write could not be stored.
+	turnFinalizeFailedDetail = "the turn's final state could not be saved"
+
 	// defaultMaxStoredMessageBytes bounds one message row when the caller did
 	// not set a bound of its own.
 	defaultMaxStoredMessageBytes = 1 << 20
@@ -87,7 +91,15 @@ func (s *Store) FinalizeTurn(
 	defer unlock()
 
 	if err := s.runFinalizeTurnTransaction(ctx, lease, input); err != nil {
-		return ctxerrors.Wrap(err, "finalize turn transaction")
+		// Nothing was committed, and the lease is released on return, so the
+		// turn would stay running with no one left to end it. It ends as
+		// failed in a transaction of its own instead.
+		_, endErr := s.EndRunningTurn(context.WithoutCancel(ctx),
+			lease.SessionID, lease.TurnID,
+			FailedTurnEnd(turnFinalizeFailedDetail))
+
+		return errors.Join(ctxerrors.Wrap(err, "finalize turn transaction"),
+			endErr)
 	}
 
 	finalized = true
@@ -133,7 +145,8 @@ func (s *Store) runFinalizeTurnTransaction(
 	})
 }
 
-// SaveContextSnapshot stores an immutable resolved harness context.
+// SaveContextSnapshot stores an immutable resolved harness context under
+// ContextSnapshotHash of its fields, and refuses any other key.
 func (s *Store) SaveContextSnapshot(
 	ctx context.Context,
 	snapshot *models.ContextSnapshot,
@@ -152,6 +165,14 @@ func (s *Store) SaveContextSnapshot(
 		)
 	}
 
+	if err := assertSnapshotHash(
+		"context",
+		snapshot.Hash,
+		ContextSnapshotHash(snapshot.ManifestJSON, snapshot.ResolvedContent),
+	); err != nil {
+		return err
+	}
+
 	if snapshot.CreatedAt.IsZero() {
 		snapshot.CreatedAt = s.now()
 	}
@@ -168,7 +189,8 @@ func (s *Store) SaveContextSnapshot(
 	return nil
 }
 
-// SavePromptSnapshot stores an immutable effective prompt.
+// SavePromptSnapshot stores an immutable effective prompt under
+// PromptSnapshotHash of the prompt, and refuses any other key.
 func (s *Store) SavePromptSnapshot(
 	ctx context.Context,
 	snapshot *models.PromptSnapshot,
@@ -178,6 +200,14 @@ func (s *Store) SavePromptSnapshot(
 			commerr.ErrRequiredFieldNotSet,
 			"prompt snapshot hash",
 		)
+	}
+
+	if err := assertSnapshotHash(
+		"prompt",
+		snapshot.Hash,
+		PromptSnapshotHash(snapshot.EffectivePrompt),
+	); err != nil {
+		return err
 	}
 
 	if snapshot.CreatedAt.IsZero() {
@@ -333,9 +363,12 @@ func (s *Store) createCompaction(
 		return ctxerrors.Wrap(err, "read completed compaction sources")
 	}
 
+	// Messages of a turn that ended without completing are replayed in
+	// history and summarized like any other, so they belong to the summary
+	// too. Only messages another compaction already holds are left out.
 	ids := make([]uuid.UUID, 0, len(messages))
 	for _, message := range messages {
-		if message.CompactionID != nil || message.Incomplete {
+		if message.CompactionID != nil {
 			continue
 		}
 
@@ -464,6 +497,12 @@ func (s *Store) appendTranscript(
 		messageInputs,
 	)
 	if err != nil {
+		return appendResult{}, err
+	}
+
+	if err := s.consumeCheckpointNotices(
+		ctx, tx, lease, messageInputs,
+	); err != nil {
 		return appendResult{}, err
 	}
 

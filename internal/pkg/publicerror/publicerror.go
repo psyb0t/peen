@@ -3,12 +3,14 @@ package publicerror
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 )
 
-// locationMarker opens the "[file:line in func]" suffix ctxerrors appends to
-// every wrapped error. Everything from here on is diagnostic detail for logs.
-const locationMarker = " ["
+// locationSuffix matches the " [file:line in func]" suffix ctxerrors appends
+// to every wrapped error. It is diagnostic detail for logs. A function name
+// holds no space but may hold brackets, as a generic one does.
+var locationSuffix = regexp.MustCompile(` \[[^\s\[\]]+:\d+ in \S+\]`)
 
 // Public is an error whose own text is written for the person who reads it.
 // Message returns that text instead of the chain around it, so a limit or
@@ -61,13 +63,9 @@ func Message(err error) string {
 
 // Text is Message for error text that was already rendered, such as a
 // failure detail a record kept. ctxerrors formats as "message: wrapped
-// [file:line in func]", and nested wraps append their own marker, so every
-// marker sits after the readable chain and the first one is where the text
-// stops being safe to publish.
+// [file:line in func]", and nested wraps and joined errors each add their own
+// suffix, so every suffix is removed and the text around them is kept. Text
+// that holds a bracket but no suffix stays whole.
 func Text(message string) string {
-	if index := strings.Index(message, locationMarker); index >= 0 {
-		message = message[:index]
-	}
-
-	return strings.TrimSpace(message)
+	return strings.TrimSpace(locationSuffix.ReplaceAllString(message, ""))
 }

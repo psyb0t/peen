@@ -438,7 +438,7 @@ A task is either an exec task, one `peen exec` turn like the other suites, or a 
 | `postEvent` | Posts a session event through `POST /api/v1/session/notices`. |
 | `stop`, `kill`, `restart` | Stops the session's turn, kills the worker or the controller, or restarts the controller. |
 | `exec`, `sleep` | Runs a command in the container, or waits. |
-| `parallel`, `repeat` | Runs steps at once, or `count` times with `{i}` replaced by the iteration. A `kill` with `everyNth` fires only on every Nth iteration, and `afterToolUsesMax` draws the trigger from a source seeded by `seed`. |
+| `parallel`, `repeat` | Runs steps at once, or `count` times with `{i}` replaced by the iteration in the `message`, `summary`, `label`, `command`, and `answers` of a step and in the `onFile` of its `kill`. A `kill` with `everyNth` fires only on every Nth iteration, and `afterToolUsesMax` draws the trigger from a source seeded by `seed`. |
 
 At the end the driver writes every session's stored feed to `frames.jsonl`, or to `frames-<session>.jsonl` for a session other than `main`, and stops the controller. `driver.jsonl` records every step, kill, and restart, and `memory.jsonl` holds the resident memory of the controller and its workers when `sampleMemorySeconds` is set.
 

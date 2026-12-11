@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +31,18 @@ const (
 	runCommand = "run"
 
 	readinessPollInterval = 50 * time.Millisecond
+
+	// startLockPollInterval is the wait between attempts to take a start
+	// lock another command holds.
+	startLockPollInterval = 50 * time.Millisecond
+
+	// controllerLogFile receives the started controller's output, so a
+	// controller that refuses to start can say why. A start truncates it.
+	controllerLogFile = "controller.log"
+	controllerLogMode = 0o600
+
+	// controllerLogTailBytes bounds how much of that output an error quotes.
+	controllerLogTailBytes = 2048
 )
 
 // LaunchOptions configures the discovery and auto-start sequence.
@@ -76,7 +90,14 @@ func (c *Client) EnsureRunning(
 		)
 	}
 
-	release, err := acquireStartLock(options.StateDirectory)
+	if options.ReadyTimeout <= 0 {
+		return ctxerrors.Wrap(
+			commerr.ErrValidationFailed,
+			"control readiness timeout must be positive",
+		)
+	}
+
+	release, err := acquireStartLock(ctx, options.StateDirectory)
 	if err != nil {
 		return err
 	}
@@ -89,18 +110,14 @@ func (c *Client) EnsureRunning(
 		return nil
 	}
 
-	executable := options.Executable
-	if executable == "" {
-		executable, err = os.Executable()
-		if err != nil {
-			return ctxerrors.Wrap(err, "resolve the peen executable")
-		}
+	executable, err := options.executable()
+	if err != nil {
+		return err
 	}
 
-	start := options.StartController
-	if start == nil {
-		start = startControllerProcess
-	}
+	var launched *controllerProcess
+
+	start := options.starter(&launched)
 
 	ctxscope.GetLogger(ctx).Info(
 		"starting the local controller",
@@ -111,16 +128,57 @@ func (c *Client) EnsureRunning(
 		return ctxerrors.Wrap(err, "start the local controller")
 	}
 
-	return c.awaitReady(ctx, options.ReadyTimeout)
+	return c.awaitReady(ctx, options.ReadyTimeout, launched)
 }
 
-// awaitReady polls until the controller answers or the deadline passes.
-func (c *Client) awaitReady(ctx context.Context, timeout time.Duration) error {
-	if timeout <= 0 {
-		return ctxerrors.Wrap(
-			commerr.ErrValidationFailed,
-			"control readiness timeout must be positive",
-		)
+// executable is the binary a start runs: the override, or this process's own.
+func (o LaunchOptions) executable() (string, error) {
+	if o.Executable != "" {
+		return o.Executable, nil
+	}
+
+	path, err := os.Executable()
+	if err != nil {
+		return "", ctxerrors.Wrap(err, "resolve the peen executable")
+	}
+
+	return path, nil
+}
+
+// starter is the function that starts the controller: StartController when
+// set, otherwise the detached process launch, which records the process it
+// started in launched so the readiness wait can watch it.
+func (o LaunchOptions) starter(
+	launched **controllerProcess,
+) func(context.Context, string) error {
+	if o.StartController != nil {
+		return o.StartController
+	}
+
+	return func(_ context.Context, binary string) error {
+		process, err := startControllerProcess(binary, o.StateDirectory)
+		if err != nil {
+			return err
+		}
+
+		*launched = process
+
+		return nil
+	}
+}
+
+// awaitReady polls until the controller answers or the deadline passes. When
+// the caller started the controller process itself, a process that exits
+// first ends the wait at once with its output, and a timeout names the file
+// that output goes to.
+func (c *Client) awaitReady(
+	ctx context.Context,
+	timeout time.Duration,
+	launched *controllerProcess,
+) error {
+	var exited <-chan error
+	if launched != nil {
+		exited = launched.exited
 	}
 
 	readyCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -136,7 +194,21 @@ func (c *Client) awaitReady(ctx context.Context, timeout time.Duration) error {
 
 		select {
 		case <-ticker.C:
+		case waitErr := <-exited:
+			if c.Reachable(readyCtx) {
+				return nil
+			}
+
+			return launched.exitError(waitErr)
 		case <-readyCtx.Done():
+			if launched != nil {
+				return ctxerrors.Wrapf(
+					readyCtx.Err(),
+					"wait for the local controller to become ready (its output is in %s)", //nolint:lll // One operator-facing sentence.
+					launched.logPath,
+				)
+			}
+
 			return ctxerrors.Wrap(
 				readyCtx.Err(),
 				"wait for the local controller to become ready",
@@ -145,30 +217,113 @@ func (c *Client) awaitReady(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
+// controllerProcess is a controller this client started. The controller owns
+// its lifetime, so the client only watches for it ending while it waits for
+// readiness.
+type controllerProcess struct {
+	exited  chan error
+	logPath string
+}
+
+// exitError reports a controller that ended before it answered, quoting the
+// end of its output, which is where a refusal to start says why.
+func (p *controllerProcess) exitError(waitErr error) error {
+	cause := waitErr
+	if cause == nil {
+		cause = commerr.ErrTerminated
+	}
+
+	tail := ""
+
+	data, err := os.ReadFile(p.logPath)
+	if err == nil {
+		if len(data) > controllerLogTailBytes {
+			data = data[len(data)-controllerLogTailBytes:]
+		}
+
+		tail = strings.TrimSpace(string(data))
+	}
+
+	return ctxerrors.Wrapf(
+		cause,
+		"the local controller exited before it became ready (output in %s): %s", //nolint:lll // One operator-facing sentence.
+		p.logPath, tail,
+	)
+}
+
 // startControllerProcess launches `peen run` detached from this command, so
-// the controller outlives the CLI invocation that started it.
-func startControllerProcess(_ context.Context, executable string) error {
+// the controller outlives the CLI invocation that started it. Its output goes
+// to a file in the state directory, because a pipe would break when this
+// command exits.
+func startControllerProcess(
+	executable, stateDirectory string,
+) (*controllerProcess, error) {
+	logPath := filepath.Join(stateDirectory, controllerLogFile)
+
+	logFile, err := os.OpenFile(
+		logPath,
+		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+		controllerLogMode,
+	)
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "open the controller log")
+	}
+
 	// The command deliberately does not inherit this process's context: a
 	// controller must not die when the command that started it returns.
 	command := exec.Command(executable, runCommand) //nolint:noctx // See above.
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	command.Stdout = logFile
+	command.Stderr = logFile
 
-	if err := command.Start(); err != nil {
-		return ctxerrors.Wrap(err, "launch the controller process")
+	startErr := command.Start()
+
+	// The child holds its own copy of the descriptor.
+	if closeErr := logFile.Close(); closeErr != nil && startErr == nil {
+		startErr = closeErr
 	}
 
-	// Release the child without waiting for it. The controller owns its own
-	// lifetime from here.
-	if err := command.Process.Release(); err != nil {
-		return ctxerrors.Wrap(err, "release the controller process")
+	if startErr != nil {
+		return nil, ctxerrors.Wrap(startErr, "launch the controller process")
 	}
 
-	return nil
+	process := &controllerProcess{
+		exited:  make(chan error, 1),
+		logPath: logPath,
+	}
+
+	// Waiting reaps the child when it ends and tells the readiness wait that
+	// it ended. The controller owns its own lifetime from here.
+	go func() { process.exited <- command.Wait() }()
+
+	return process, nil
+}
+
+// flockWithContext takes the exclusive lock without blocking in the kernel,
+// so a wait for a lock another command holds ends with the context.
+func flockWithContext(ctx context.Context, file *os.File) error {
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return ctxerrors.Wrap(err, "lock the control start lock")
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctxerrors.Wrap(ctx.Err(), "wait for the control start lock")
+		case <-time.After(startLockPollInterval):
+		}
+	}
 }
 
 // acquireStartLock takes an exclusive advisory lock on the control lock file
 // and returns the release function.
 func acquireStartLock(
+	ctx context.Context,
 	stateDirectory string,
 ) (func(context.Context), error) {
 	if err := os.MkdirAll(stateDirectory, controlStateMode); err != nil {
@@ -186,10 +341,7 @@ func acquireStartLock(
 		return nil, ctxerrors.Wrap(err, "open the control start lock")
 	}
 
-	if err := syscall.Flock(
-		int(file.Fd()),
-		syscall.LOCK_EX,
-	); err != nil {
+	if err := flockWithContext(ctx, file); err != nil {
 		if closeErr := file.Close(); closeErr != nil {
 			return nil, ctxerrors.Wrap(
 				closeErr,

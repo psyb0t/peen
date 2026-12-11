@@ -192,6 +192,7 @@ func workerRuntimeEnvironmentKey(key string) bool {
 		"PEEN_COMPACTION_MODE",
 		"PEEN_COMPACTION_MAX_OUTPUT_TOKENS",
 		"PEEN_COMPACTION_SUMMARY_PERCENT",
+		"PEEN_COMPACTION_TARGET_PERCENT",
 		envModelRequestTimeout,
 		"PEEN_TURN_TIMEOUT",
 		"PEEN_OUTPUT_SCHEMA_ATTEMPTS",
@@ -243,9 +244,16 @@ func workerRuntimeEnvironmentKey(key string) bool {
 	return false
 }
 
-// workerEnvironmentReserved is shared with the Docker launch builder's
-// defense in depth. These keys are controlled by the controller, not copied
-// into a worker from its parent process or an upstream credential definition.
+// WorkerEnvironmentReserved reports whether key is controller-only. The Docker
+// launcher checks a worker's runtime environment against it a second time, so
+// a key added here is refused on both paths.
+func WorkerEnvironmentReserved(key string) bool {
+	return workerEnvironmentReserved(key)
+}
+
+// workerEnvironmentReserved names the keys the controller controls, never
+// copied into a worker from its parent process or an upstream credential
+// definition.
 func workerEnvironmentReserved(key string) bool {
 	if strings.HasPrefix(key, "PEEN_WORKER_") {
 		return true

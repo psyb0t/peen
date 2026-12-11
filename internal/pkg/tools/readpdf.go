@@ -54,7 +54,7 @@ func (e *Executor) readPDFFile(
 			"%s is not PDF data", resolved)
 	}
 
-	text, pages, err := pdfText(content)
+	text, pages, err := pdfText(ctx, content)
 	if err != nil {
 		return ReadFileOutput{}, ctxerrors.Wrapf(err, "read PDF %s", resolved)
 	}
@@ -83,7 +83,7 @@ func (e *Executor) readPDFFile(
 
 // pdfText extracts every page's text. The library reports a malformed file
 // by panicking, so a panic is turned into a parse error.
-func pdfText(content []byte) (string, int, error) {
+func pdfText(ctx context.Context, content []byte) (string, int, error) {
 	var (
 		text  string
 		pages int
@@ -99,13 +99,16 @@ func pdfText(content []byte) (string, int, error) {
 			}
 		}()
 
-		text, pages, err = extractPDFText(content)
+		text, pages, err = extractPDFText(ctx, content)
 	}()
 
 	return text, pages, err
 }
 
-func extractPDFText(content []byte) (string, int, error) {
+func extractPDFText(
+	ctx context.Context,
+	content []byte,
+) (string, int, error) {
 	reader, err := pdf.NewReader(bytes.NewReader(content), int64(len(content)))
 	if err != nil {
 		return "", 0, ctxerrors.Wrap(
@@ -116,6 +119,10 @@ func extractPDFText(content []byte) (string, int, error) {
 	parts := make([]string, 0, pages*pdfLinesPerPage)
 
 	for number := 1; number <= pages; number++ {
+		if err := ctx.Err(); err != nil {
+			return "", 0, ctxerrors.Wrap(err, "extract PDF text canceled")
+		}
+
 		parts = append(parts, fmt.Sprintf(pdfPageMarkerFormat, number, pages))
 
 		pageText, pageErr := reader.Page(number).GetPlainText(nil)

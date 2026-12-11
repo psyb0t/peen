@@ -10,6 +10,7 @@
 // ephemeral work. Live subscriptions include wake and child turns.
 //
 // New starts no HTTP listener or Servicepack services and reads no PEEN_
-// environment settings. Public records belong to this package. See README.md
-// and example_test.go for construction, extension and filesystem examples.
+// environment settings. Public records belong to this package. See
+// example_test.go and docs/embedding.md for construction, extension and
+// filesystem examples.
 package peen

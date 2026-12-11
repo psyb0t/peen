@@ -158,6 +158,32 @@ func TestSchedulerSafeOutcomes(t *testing.T) {
 	}
 }
 
+// One failed store call for one job must not stop the loop, because a stopped
+// loop is fatal to the whole controller. The job keeps its baseline, so the
+// next pass tries the same occurrence again once the store recovers.
+func TestSchedulerSurvivesAFailedClaim(t *testing.T) {
+	t.Parallel()
+	f := newSchedulerFixture(t)
+	s, err := New(t.Context(), f.options(f.job()))
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+
+	require.NoError(t, f.handle.GormDB.Exec(`CREATE TRIGGER fail_cron_claim
+		BEFORE INSERT ON cron_runs
+		BEGIN SELECT RAISE(ABORT, 'injected store failure'); END`).Error)
+
+	f.clock.advance(time.Second)
+	require.NoError(t, s.step(t.Context()))
+	assert.Empty(t, f.seen, "a job whose claim failed does not run")
+
+	require.NoError(t,
+		f.handle.GormDB.Exec(`DROP TRIGGER fail_cron_claim`).Error)
+
+	require.NoError(t, s.step(t.Context()))
+	require.Eventually(t, func() bool { return len(f.seen) == 1 },
+		5*time.Second, time.Millisecond)
+}
+
 func TestSchedulerClockLoopAndClose(t *testing.T) {
 	t.Parallel()
 	f := newSchedulerFixture(t)

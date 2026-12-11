@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/session"
 	"github.com/psyb0t/peen/internal/pkg/worker"
@@ -75,6 +76,68 @@ func startRecoveryTestExecution(
 	require.NoError(t, err)
 
 	return execution.ID
+}
+
+// A worker whose process cannot be stopped, such as a container an operator
+// already removed or a daemon that refuses, must still be settled: its
+// generation is failed, its work is released, and the session can launch a
+// replacement instead of failing every later turn.
+func TestDisconnectedWorkerIsReplacedWhenItsProcessCannotBeStopped(
+	t *testing.T,
+) {
+	f := newFixture(t, true)
+	first := f.ensure(t)
+	executionID := startRecoveryTestExecution(t, f, first.GenerationID)
+
+	f.launcher.failStops(commerr.ErrFetchFailed)
+	t.Cleanup(func() { f.launcher.failStops(nil) })
+
+	first.Disconnect()
+	require.Eventually(t, func() bool {
+		generation, err := f.store.GetWorkerGeneration(t.Context(),
+			f.sessionID, first.GenerationID)
+
+		return err == nil && generation.State == string(worker.StateFailed)
+	}, testEventuallyTimeout, time.Millisecond)
+
+	stored, err := f.store.GetExecution(t.Context(), f.sessionID, executionID)
+	require.NoError(t, err)
+	assert.Equal(t, models.ExecutionStatePaused, stored.State)
+
+	second := f.ensure(t)
+	assert.NotEqual(t, first.GenerationID, second.GenerationID)
+
+	result, err := second.RunTurn(t.Context(),
+		protocol.RunTurn{Message: "replacement runs"})
+	require.NoError(t, err)
+	assert.Equal(t, "done", result.Text)
+}
+
+// Ensure settles a dead worker itself when the disconnect notice has not
+// done it yet, and a failing stop must not block that either.
+func TestEnsureReplacesAnUnstoppableWorkerWithoutTheDisconnectNotice(
+	t *testing.T,
+) {
+	f := newFixture(t, true)
+	first := f.ensure(t)
+
+	f.launcher.failStops(commerr.ErrFetchFailed)
+	t.Cleanup(func() { f.launcher.failStops(nil) })
+
+	first.Disconnect()
+
+	second, err := f.supervisor.Ensure(t.Context(), supervisor.EnsureRequest{
+		SessionID:      f.sessionID,
+		Workspace:      f.workspace,
+		AgentSpaceName: testSpaceControl,
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.GenerationID, second.GenerationID)
+
+	generation, err := f.store.GetWorkerGeneration(t.Context(),
+		f.sessionID, first.GenerationID)
+	require.NoError(t, err)
+	assert.Equal(t, string(worker.StateFailed), generation.State)
 }
 
 func TestDisconnectedWorkerWorkFollowsCrashRecovery(t *testing.T) {

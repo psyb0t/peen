@@ -14,11 +14,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
+	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/events"
 	"github.com/psyb0t/peen/internal/pkg/harness"
@@ -28,6 +30,10 @@ import (
 )
 
 const (
+	// hookCommandWaitDelay bounds how long a cancelled hook command may hold
+	// its output pipes open before Run returns anyway.
+	hookCommandWaitDelay = 2 * time.Second
+
 	pathSeparator     = "/"
 	parentDirectory   = ".."
 	jsonPointerEscape = "~"
@@ -118,8 +124,9 @@ func DefaultStateRoot(root string) string {
 	return filepath.Join(root, hookStateDirectoryName)
 }
 
-// Run evaluates matching groups and actions serially. Config-root groups are
-// always executable. Workspace groups require explicit runtime opt-in.
+// Run evaluates matching groups and actions serially. Every layer's groups run
+// in snapshot order, config-root groups first, and a workspace layer needs no
+// opt-in beyond declaring its hooks.
 //
 //nolint:funlen,nonamedreturns // One serial lifecycle boundary.
 func (r Runner) Run(
@@ -534,11 +541,22 @@ func nonEmptyString(value string) []string {
 }
 
 func decodeCommandDecision(output []byte) (commandDecision, bool, error) {
-	if len(bytes.TrimSpace(output)) == 0 {
+	trimmed := bytes.TrimSpace(output)
+	if len(trimmed) == 0 {
 		return commandDecision{}, false, nil
 	}
 
 	if !json.Valid(output) {
+		// Text has no effect, but output that starts like a decision object
+		// and is not one valid JSON value, such as a truncated object or a
+		// decision followed by more output, must not pass as no decision.
+		if trimmed[0] == '{' {
+			return commandDecision{}, false, ctxerrors.Wrap(
+				commerr.ErrParseFailed,
+				"hook command output starts a JSON object but is invalid",
+			)
+		}
+
 		return commandDecision{}, false, nil
 	}
 
@@ -797,6 +815,15 @@ func runCommand(ctx context.Context, input CommandInput) ([]byte, error) {
 	stderr := newLimitedBuffer(input.MaxOutput)
 	command.Stdout = stdout
 	command.Stderr = stderr
+
+	// The hook runs in its own process group, and cancelling kills the
+	// whole group, so a child it started cannot outlive it. WaitDelay ends
+	// Run even when something still holds the output pipes.
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
+	command.WaitDelay = hookCommandWaitDelay
 
 	err := command.Run()
 

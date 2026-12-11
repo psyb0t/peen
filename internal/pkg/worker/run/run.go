@@ -44,6 +44,10 @@ const maxLaunchDocumentBytes = 64 << 10
 // cancelled child agents to record how they ended.
 const agentRunShutdownTimeout = 10 * time.Second
 
+// jobShutdownTimeout bounds how long a stopping worker waits for its
+// background jobs to end and record how they ended.
+const jobShutdownTimeout = 10 * time.Second
+
 // Options are the seams a worker run takes. Every field has a production
 // default, so the command itself passes none.
 type Options struct {
@@ -161,7 +165,7 @@ func Run(ctx context.Context, options Options) error {
 	// The read loop has to run before the runtime is built. Building it
 	// attaches the worker to the session its controller already created, and
 	// that is a durable protocol call whose answer arrives only through this
-	// loop. A command that lands first is refused, because the handler has no
+	// loop. A command that lands first waits, because the handler has no
 	// runtime yet.
 	served := make(chan error, 1)
 
@@ -205,6 +209,8 @@ func serve(
 ) error {
 	select {
 	case err := <-served:
+		handler.stopJobs(ctx)
+
 		if err != nil {
 			return ctxerrors.Wrap(err, "serve the controller protocol")
 		}
@@ -216,6 +222,7 @@ func serve(
 
 	workflowErr := handler.stopNativeWorkflows()
 	handler.shutdownAgentRuns(ctx)
+	handler.stopJobs(ctx)
 	handler.flushMetrics(ctx)
 
 	stop()
@@ -403,12 +410,20 @@ func workerHookStateRoot(document worker.LaunchDocument) string {
 //
 // It is created before the connection so registration can complete, then given
 // the runtime once that exists. A command arriving before the runtime is ready
-// is refused rather than served against a half-built worker.
+// waits for it rather than being served against a half-built worker.
 type commandHandler struct {
 	runtime       *agent.Runtime
 	store         *protocol.Store
 	stopWorkflows func() error
 	reporter      *metrics.Reporter
+
+	// stopWorkflowsOnce makes the workflow stop run once, however many
+	// shutdown paths reach it.
+	stopWorkflowsOnce sync.Once
+
+	// shutdownJobs ends the background jobs the runtime started. It is nil
+	// until the runtime exists.
+	shutdownJobs func(context.Context) error
 
 	// ready closes once the runtime exists. A worker registers before it can
 	// build that runtime, because building it reads durable state over the
@@ -465,6 +480,7 @@ func (h *commandHandler) attach(
 ) {
 	h.runtime = runtime
 	h.store = store
+	h.shutdownJobs = runtime.ShutdownJobs
 
 	h.readyOnce.Do(func() { close(h.ready) })
 }
@@ -701,7 +717,34 @@ func (h *commandHandler) stop() {
 // them a bounded time to record how they ended, while the connection that
 // carries those records is still open. serve runs only after attach, so the
 // runtime is set.
+// stopJobs ends the background jobs this worker started. A job runs in its
+// own process group, so stopping the worker's group does not reach it, and a
+// job left running would outlive its worker on the host.
+func (h *commandHandler) stopJobs(ctx context.Context) {
+	if h.shutdownJobs == nil {
+		return
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		jobShutdownTimeout,
+	)
+	defer cancel()
+
+	if err := h.shutdownJobs(shutdownCtx); err != nil {
+		ctxscope.GetLogger(ctx).Warn(
+			"background jobs did not stop cleanly with the worker",
+			"reason", "job_shutdown_failed",
+			"err", err,
+		)
+	}
+}
+
 func (h *commandHandler) shutdownAgentRuns(ctx context.Context) {
+	if h.runtime == nil {
+		return
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx),
 		agentRunShutdownTimeout,

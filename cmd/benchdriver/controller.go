@@ -22,6 +22,9 @@ type controller struct {
 	client  *controlclient.Client
 	record  *recorder
 
+	// readyTimeout bounds the wait for /ready. Zero uses the default.
+	readyTimeout time.Duration
+
 	mu      sync.Mutex
 	command *exec.Cmd
 	exited  chan struct{}
@@ -90,11 +93,34 @@ func (c *controller) start(ctx context.Context) error {
 		fieldPID: command.Process.Pid,
 	})
 
-	return c.awaitReady(ctx)
+	if err := c.awaitReady(ctx, exited); err != nil {
+		// A controller that never became ready must not outlive the driver.
+		if killErr := command.Process.Signal(syscall.SIGKILL); killErr != nil &&
+			!errors.Is(killErr, os.ErrProcessDone) {
+			err = errors.Join(err, ctxerrors.Wrap(killErr,
+				"kill the controller that never became ready"))
+		}
+
+		<-exited
+
+		return err
+	}
+
+	return nil
 }
 
-func (c *controller) awaitReady(ctx context.Context) error {
-	deadline := time.Now().Add(readyTimeout)
+// awaitReady polls /ready until the controller answers, it exits, the bound
+// passes, or ctx ends.
+func (c *controller) awaitReady(
+	ctx context.Context,
+	exited <-chan struct{},
+) error {
+	bound := c.readyTimeout
+	if bound <= 0 {
+		bound = readyTimeout
+	}
+
+	deadline := time.Now().Add(bound)
 
 	for time.Now().Before(deadline) {
 		if c.client.Reachable(ctx) {
@@ -104,6 +130,9 @@ func (c *controller) awaitReady(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctxerrors.Wrap(ctx.Err(), "wait for the controller")
+		case <-exited:
+			return ctxerrors.Wrap(commerr.ErrTerminated,
+				"controller exited before it was ready")
 		case <-time.After(readyPollInterval):
 		}
 	}
@@ -170,7 +199,7 @@ func (c *controller) killWorkers(ctx context.Context) error {
 		return err
 	}
 
-	found := workers(processes, c.pid())
+	found := workers(processes, c.pid(), c.binary)
 	if len(found) == 0 {
 		return ctxerrors.Wrap(commerr.ErrNotFound, "no worker running")
 	}

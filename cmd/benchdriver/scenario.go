@@ -199,22 +199,82 @@ func validateStep(current *step, sessions map[string]string) error {
 
 func validateSend(current *step) error {
 	if current.Kill != nil {
-		if err := validateTarget(current.Kill.Target); err != nil {
+		if err := validateSendKill(current.Kill); err != nil {
 			return err
-		}
-
-		if current.Kill.OnCompaction &&
-			(current.Kill.Target != killTargetWorker ||
-				current.Kill.OnFile != "" || current.Kill.AfterToolUses != 0 ||
-				current.Kill.AfterToolUsesMax != 0 ||
-				current.Kill.OnTool != "" ||
-				current.Kill.DelayMilliseconds < 0) {
-			return ctxerrors.Wrap(commerr.ErrValidationFailed,
-				"onCompaction requires a worker kill without another trigger")
 		}
 	}
 
+	if err := validateDisconnect(current); err != nil {
+		return err
+	}
+
 	return requireText(current.Message, "send needs a message")
+}
+
+// validateDisconnect refuses a send whose disconnect would leave the rest of
+// the turn without its kill or its answers. After the planned disconnect the
+// driver only watches the turn end: it counts no tool calls and answers no
+// question.
+func validateDisconnect(current *step) error {
+	disconnectAt := current.DisconnectAfterToolUses
+	if disconnectAt <= 0 {
+		return nil
+	}
+
+	if len(current.Answers) > 0 {
+		return ctxerrors.Wrap(commerr.ErrValidationFailed,
+			"answers cannot be combined with disconnectAfterToolUses")
+	}
+
+	spec := current.Kill
+	if spec == nil || spec.OnFile != "" || spec.OnCompaction {
+		return nil
+	}
+
+	lastTrigger := max(spec.AfterToolUses, spec.AfterToolUsesMax)
+	if lastTrigger > disconnectAt {
+		return ctxerrors.Wrap(commerr.ErrValidationFailed,
+			"a tool-call kill must fire by disconnectAfterToolUses")
+	}
+
+	return nil
+}
+
+func validateSendKill(spec *kill) error {
+	if err := validateTarget(spec.Target); err != nil {
+		return err
+	}
+
+	if spec.OnCompaction &&
+		(spec.Target != killTargetWorker ||
+			spec.OnFile != "" || spec.AfterToolUses != 0 ||
+			spec.AfterToolUsesMax != 0 ||
+			spec.OnTool != "" ||
+			spec.DelayMilliseconds < 0) {
+		return ctxerrors.Wrap(commerr.ErrValidationFailed,
+			"onCompaction requires a worker kill without another trigger")
+	}
+
+	return validateKillTrigger(spec)
+}
+
+// validateKillTrigger requires a kill on a send to have a trigger that can
+// fire: a tool count of at least one, onFile, or onCompaction. A kill with
+// none, or a tool range that can draw zero, would never fire.
+func validateKillTrigger(spec *kill) error {
+	if spec.AfterToolUses < 0 ||
+		(spec.AfterToolUsesMax != 0 &&
+			spec.AfterToolUsesMax < spec.AfterToolUses) {
+		return ctxerrors.Wrap(commerr.ErrValidationFailed,
+			"afterToolUses must be positive and no larger than its maximum")
+	}
+
+	if spec.OnFile != "" || spec.OnCompaction || spec.AfterToolUses >= 1 {
+		return nil
+	}
+
+	return ctxerrors.Wrap(commerr.ErrValidationFailed,
+		"a kill needs afterToolUses of at least 1, onFile, or onCompaction")
 }
 
 // validateKillStep refuses stop on a kill step: a kill step acts on a
@@ -251,32 +311,73 @@ func validateTarget(target killTarget) error {
 	)
 }
 
-// expandIteration returns a copy of steps with {i} replaced by the
-// iteration number in every text field.
+// expandIteration returns a copy of steps for one iteration of a repeat. It
+// replaces {i} with the iteration number in the message, summary, label,
+// command, answers, and kill onFile of every step, nested steps included. It
+// drops the kill of a step whose everyNth does not divide the iteration, at
+// any nesting depth below the repeat that owns the iteration.
 func expandIteration(steps []step, iteration int) []step {
+	return expandSteps(steps, iteration, true)
+}
+
+func expandSteps(steps []step, iteration int, ownsKills bool) []step {
 	value := strconv.Itoa(iteration)
+	replace := func(text string) string {
+		return strings.ReplaceAll(text, iterationToken, value)
+	}
 	expanded := make([]step, len(steps))
 
 	for index, original := range steps {
 		current := original
-		current.Message = strings.ReplaceAll(
-			current.Message,
-			iterationToken,
-			value,
+		current.Message = replace(current.Message)
+		current.Summary = replace(current.Summary)
+		current.Label = replace(current.Label)
+
+		if len(current.Command) > 0 {
+			current.Command = make([]string, len(original.Command))
+			for position, argument := range original.Command {
+				current.Command[position] = replace(argument)
+			}
+		}
+
+		if len(current.Answers) > 0 {
+			current.Answers = make([]string, len(original.Answers))
+			for position, answer := range original.Answers {
+				current.Answers[position] = replace(answer)
+			}
+		}
+
+		if original.Kill != nil {
+			current.Kill = expandKill(original.Kill, iteration, ownsKills)
+		}
+
+		// A nested repeat owns the everyNth of the kills below it, so this
+		// iteration only fills in the token there.
+		current.Steps = expandSteps(
+			current.Steps,
+			iteration,
+			ownsKills && current.Op != opRepeat,
 		)
-		current.Summary = strings.ReplaceAll(
-			current.Summary,
-			iterationToken,
-			value,
-		)
-		current.Label = strings.ReplaceAll(
-			current.Label,
-			iterationToken,
-			value,
-		)
-		current.Steps = expandIteration(current.Steps, iteration)
 		expanded[index] = current
 	}
 
 	return expanded
+}
+
+// expandKill returns the kill for one iteration, or nil when everyNth skips
+// the iteration. The original is not changed.
+func expandKill(original *kill, iteration int, ownsKills bool) *kill {
+	if ownsKills && original.EveryNth > 0 &&
+		iteration%original.EveryNth != 0 {
+		return nil
+	}
+
+	copied := *original
+	copied.OnFile = strings.ReplaceAll(
+		original.OnFile,
+		iterationToken,
+		strconv.Itoa(iteration),
+	)
+
+	return &copied
 }

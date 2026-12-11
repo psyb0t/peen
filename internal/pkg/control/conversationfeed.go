@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/session"
 )
 
@@ -16,6 +17,7 @@ type conversationFeed struct {
 	cursor    int64
 	pages     <-chan []session.FeedItem
 	onEvent   func(session.FeedItem) error
+	stop      func()
 }
 
 func (c *Conversation) subscribe(
@@ -39,10 +41,46 @@ func (c *Conversation) subscribe(
 		return nil, nil, ctxerrors.Wrap(err, "subscribe conversation feed")
 	}
 
-	return &conversationFeed{
+	stream := &conversationFeed{
 		sessionID: sessionID, requestID: requestID,
-		cursor: head, pages: pages, onEvent: onEvent,
-	}, stop, nil
+		cursor: head, pages: pages, onEvent: onEvent, stop: stop,
+	}
+
+	// A resubscription replaces stream.stop, so the caller's stop reads it
+	// when it runs.
+	return stream, func() { stream.stop() }, nil
+}
+
+// resubscribe replaces a subscription the pump closed because its buffer was
+// full, then catches up on every row committed meanwhile from the durable
+// feed. Subscribing first leaves no gap: a row committed after the new
+// subscription reaches its channel, and one committed before it is read by
+// the catch-up. Rows seen twice are dropped by the cursor. A subscription
+// that closed because the feed is stopping is not replaced.
+func (c *Conversation) resubscribe(
+	ctx context.Context,
+	stream *conversationFeed,
+) error {
+	if c.feed.ctx.Err() != nil {
+		return ctxerrors.Wrap(commerr.ErrInvalidState,
+			"conversation feed disconnected")
+	}
+
+	pages, stop, err := c.feed.Subscribe(FeedFilter{
+		SessionID: stream.sessionID, RequestID: stream.requestID,
+	})
+	if err != nil {
+		return ctxerrors.Wrap(err, "resubscribe conversation feed")
+	}
+
+	stream.pages = pages
+	stream.stop = stop
+
+	ctxscope.GetLogger(ctx).Debug("conversation feed resubscribed",
+		"session_id", stream.sessionID, "request_id", stream.requestID,
+		"cursor", stream.cursor)
+
+	return c.drainFeed(ctx, stream)
 }
 
 func (s *conversationFeed) observe(page []session.FeedItem) error {

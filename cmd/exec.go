@@ -22,6 +22,7 @@ import (
 	"github.com/psyb0t/slogging/handlers"
 	"github.com/psyb0t/slogging/slogconf"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 // This file is project-owned. Servicepack never replaces it.
@@ -537,11 +538,11 @@ func routeLogsToStderr() error {
 	return nil
 }
 
+// isTerminal reports whether file is a terminal. A character device such as
+// /dev/null is not one, so asking the device for its terminal attributes is
+// the test, not its mode.
 func isTerminal(file *os.File) bool {
-	info, err := file.Stat()
-	if err != nil {
-		return false
-	}
+	_, err := unix.IoctlGetTermios(int(file.Fd()), unix.TCGETS)
 
-	return info.Mode()&os.ModeCharDevice != 0
+	return err == nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -271,4 +272,156 @@ func TestConfigureNamesTheRetentionRuleForAPartialDay(t *testing.T) {
 
 	require.ErrorIs(t, err, commerr.ErrValidationFailed)
 	assert.Contains(t, err.Error(), "a multiple of 24h")
+}
+
+func TestDailyHandlerKeepsAttributesOutsideALaterGroup(t *testing.T) {
+	directory := t.TempDir()
+	handler, err := NewDailyHandler(Config{Directory: directory})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handler.Close()) })
+
+	logger := slog.New(handler).
+		With("a", 1).
+		WithGroup("g").
+		With("c", 3)
+	logger.Info("m", "b", 2)
+
+	line := readOnlyLogLine(t, directory)
+	assert.EqualValues(t, 1, line["a"])
+	assert.Equal(
+		t,
+		map[string]any{"c": float64(3), "b": float64(2)},
+		line["g"],
+	)
+}
+
+func readOnlyLogLine(t *testing.T, directory string) map[string]any {
+	t.Helper()
+
+	entries, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	content, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
+	require.NoError(t, err)
+
+	line := map[string]any{}
+	require.NoError(t, json.Unmarshal(content, &line))
+
+	return line
+}
+
+var errRemoveRefused = errors.New("remove refused")
+
+func writeExpiredLog(t *testing.T, directory string, daysAgo int) string {
+	t.Helper()
+
+	name := utcDay(time.Now()).AddDate(0, 0, -daysAgo).
+		Format(dailyFilenameLayout)
+	path := filepath.Join(directory, name)
+	require.NoError(t, os.WriteFile(path, []byte("old\n"), fileMode))
+
+	return path
+}
+
+func TestDailyHandlerWritesTheRecordThatTriggeredAFailedPrune(t *testing.T) {
+	directory := t.TempDir()
+	handler, err := newDailyHandler(
+		Config{Directory: directory, Retention: auditLogTestRetention},
+		func(string) error { return nil },
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handler.Close()) })
+
+	var attempted []string
+
+	handler.state.remove = func(path string) error {
+		attempted = append(attempted, path)
+
+		return errRemoveRefused
+	}
+
+	first := writeExpiredLog(t, directory, auditLogTestRetentionDays+5)
+	second := writeExpiredLog(t, directory, auditLogTestRetentionDays+6)
+
+	when := time.Now().UTC().AddDate(0, 0, 1)
+	record := slog.NewRecord(when, slog.LevelInfo, "first of the day", 0)
+
+	err = handler.Handle(context.Background(), record)
+	require.ErrorIs(t, err, errRemoveRefused)
+	assert.ElementsMatch(t, []string{first, second}, attempted,
+		"one file that cannot be removed does not stop the others")
+
+	content, err := os.ReadFile(filepath.Join(
+		directory, utcDay(when).Format(dailyFilenameLayout),
+	))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "first of the day")
+}
+
+func TestNewDailyHandlerClosesTheFileWhenPruningFails(t *testing.T) {
+	directory := t.TempDir()
+	expired := writeExpiredLog(t, directory, auditLogTestRetentionDays+5)
+
+	handler, err := newDailyHandler(
+		Config{Directory: directory, Retention: auditLogTestRetention},
+		func(string) error { return errRemoveRefused },
+	)
+	require.ErrorIs(t, err, errRemoveRefused)
+	assert.Nil(t, handler)
+
+	todayPath := filepath.Join(
+		directory, utcDay(time.Now()).Format(dailyFilenameLayout),
+	)
+	assert.NotContains(t, openFilePaths(t), todayPath)
+	assert.FileExists(t, expired)
+}
+
+func openFilePaths(t *testing.T) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+
+	paths := make([]string, 0, len(entries))
+
+	for _, entry := range entries {
+		target, linkErr := os.Readlink(
+			filepath.Join("/proc/self/fd", entry.Name()),
+		)
+		if linkErr == nil {
+			paths = append(paths, target)
+		}
+	}
+
+	return paths
+}
+
+func TestOpenLogFileRefusesASymlink(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "elsewhere.txt")
+	require.NoError(t, os.WriteFile(target, []byte("keep\n"), fileMode))
+
+	link := filepath.Join(directory, "link.log")
+	require.NoError(t, os.Symlink(target, link))
+
+	file, err := openLogFile(link)
+	if file != nil {
+		require.NoError(t, file.Close())
+	}
+
+	require.Error(t, err)
+
+	content, readErr := os.ReadFile(target)
+	require.NoError(t, readErr)
+	assert.Equal(t, "keep\n", string(content))
+}
+
+func TestOpenLogFileRefusesANonRegularFile(t *testing.T) {
+	file, err := openLogFile(os.DevNull)
+	if file != nil {
+		require.NoError(t, file.Close())
+	}
+
+	require.ErrorIs(t, err, commerr.ErrValidationFailed)
 }

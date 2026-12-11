@@ -72,7 +72,8 @@ func assertMappedRequest(t *testing.T, captured control.ConversationRequest) {
 	assert.Equal(t, testWorkspace, captured.Workspace)
 	assert.Equal(t, uuid.Nil, captured.SessionID)
 	require.NotNil(t, captured.CreatedMessage)
-	created := *captured.CreatedMessage
+	created, err := captured.CreatedMessage()
+	require.NoError(t, err)
 	require.NotNil(t, created.Model)
 	assert.Equal(t, testOtherModel, *created.Model)
 	require.NotNil(t, created.ReasoningEffort)
@@ -115,6 +116,104 @@ func assertCompletionResponse(
 		TotalTokens: 10,
 	}, answer.Usage)
 	assert.Equal(t, testOtherModel, answer.Model)
+}
+
+func TestWorkspaceRequestIgnoresHistoryForAnExistingSession(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		history string
+	}{
+		{
+			name: "remote image",
+			history: `{"role":"user","content":[{"type":"image_url",
+				"image_url":{"url":"http://invalid.example/image.png"}}]}`,
+		},
+		{
+			name:    "unknown role",
+			history: `{"role":"tool","content":"result"}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			calls := 0
+			h := testHandler(t, testDependencies(func(
+				_ context.Context,
+				request control.ConversationRequest,
+			) (*control.ConversationResult, error) {
+				calls++
+
+				// The session exists, so the runner sends Message only and
+				// never asks for the history.
+				assert.Equal(t, "Continue", request.Message.Message)
+				assert.Empty(t, request.Message.Images)
+
+				return testResult(), nil
+			}))
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, postRequest(t.Context(), `{"messages":[`+
+				tc.history+`,{"role":"user","content":"Continue"}]}`))
+
+			require.Equal(t, http.StatusOK, response.Code,
+				response.Body.String())
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestWorkspaceRequestRefusesBadHistoryForANewSession(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		history string
+		want    responseError
+	}{
+		{
+			name: "remote image",
+			history: `{"role":"user","content":[{"type":"image_url",
+				"image_url":{"url":"http://invalid.example/image.png"}}]}`,
+			want: invalidField("messages.content.image_url"),
+		},
+		{
+			name:    "unknown role",
+			history: `{"role":"tool","content":"result"}`,
+			want:    invalidField("messages.role"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := testHandler(t, testDependencies(func(
+				_ context.Context,
+				request control.ConversationRequest,
+			) (*control.ConversationResult, error) {
+				// The open creates the session, so it builds the history.
+				require.NotNil(t, request.CreatedMessage)
+				_, err := request.CreatedMessage()
+				require.Error(t, err)
+
+				return nil, ctxerrors.Wrap(err, "open conversation workspace")
+			}))
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, postRequest(t.Context(), `{"messages":[`+
+				tc.history+`,{"role":"user","content":"Continue"}]}`))
+
+			require.Equal(t, http.StatusBadRequest, response.Code)
+
+			var envelope errorEnvelope
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(),
+				&envelope))
+			assert.Equal(t, tc.want, envelope.Error,
+				"the refusal names the field, not the generic message")
+		})
+	}
 }
 
 func TestContinuationOnlyUsesLastUserMessage(t *testing.T) {
@@ -229,7 +328,8 @@ func TestDeveloperRoleIsTreatedAsSystem(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.NotNil(t, captured.CreatedMessage)
-	created := *captured.CreatedMessage
+	created, err := captured.CreatedMessage()
+	require.NoError(t, err)
 	require.NotNil(t, created.SystemPrompt)
 	assert.Equal(t, "Answer in one line"+messageSeparator+"Be brief",
 		created.SystemPrompt.Content)

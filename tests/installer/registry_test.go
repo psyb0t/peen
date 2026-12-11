@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -41,7 +42,11 @@ func (s *installerSuite) startRegistry(ctx context.Context) error {
 		return ctxerrors.Wrapf(errRegistryNotReady, "no loopback port in %q", ports)
 	}
 
-	return waitForStatus(ctx, "http://"+s.registryAddress+"/v2/", http.StatusOK)
+	if err := waitForStatus(ctx, "http://"+s.registryAddress+"/v2/", http.StatusOK); err != nil {
+		return ctxerrors.Wrap(errors.Join(errRegistryNotReady, err), "wait for the local registry")
+	}
+
+	return nil
 }
 
 func (s *installerSuite) pushReleases(ctx context.Context) error {

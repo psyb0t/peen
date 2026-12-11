@@ -250,7 +250,9 @@ func TestAPIRejectsTheRemovedProfileFieldOnReconfigure(t *testing.T) {
 		t,
 		http.MethodPost,
 		sessionReconfigurePath,
-		[]byte(`{"profile":"control","reason":"old field"}`),
+		// The body is valid except for the removed field, so only the
+		// unknown field can make the request fail.
+		[]byte(`{"agentSpace":"docker:default","reason":"old field","profile":"control"}`),
 		withHeader(
 			authenticatedHeaders(),
 			headerSessionID,

@@ -239,6 +239,14 @@ type preparedTurn struct {
 	toolHooks          *toolHookRuntime
 	userMessages       *activeUserMessageQueue
 	workflowInbox      bool
+
+	// peekNotices reads the pending notices without consuming them. A turn
+	// with it delivers notices through noticeClaims and the checkpoint of the
+	// message that carries them, and ackNotices clears them from the live bus
+	// once they are claimed.
+	peekNotices  func(context.Context, uuid.UUID) (events.Batch, error)
+	ackNotices   func(uuid.UUID, events.Batch)
+	noticeClaims *noticeClaims
 }
 
 // NewRuntime validates the dependencies shared by every Peen turn.
@@ -536,6 +544,11 @@ func (r *Runtime) Run(
 
 	input = r.withTurnDeadline(input)
 
+	runner := r.nativeWorkflowRunner()
+	if err := requireNativeWorkflow(runner, input); err != nil {
+		return nil, err
+	}
+
 	release, err := r.acquireTurnSlot(ctx)
 	if err != nil {
 		return nil, err
@@ -555,19 +568,28 @@ func (r *Runtime) Run(
 	// optional live sink from one source of truth.
 	prepared.attachPublisher(ctx)
 
-	if runner := r.nativeWorkflowRunner(); runner != nil {
+	if runner != nil {
 		prepared.releaseTurnSlot = sync.OnceFunc(release)
 		release = nil
 
 		return runner.run(ctx, prepared, releaseAdmission)
 	}
 
-	if requiresNativeWorkflow(input) {
-		return nil, r.finalizeFailedTurn(ctx, prepared, ctxerrors.Wrap(
-			commerr.ErrInvalidState, "turn settings require native workflows"))
+	return r.runLease(ctx, prepared, releaseAdmission)
+}
+
+// requireNativeWorkflow refuses a request that needs a workflow runner on a
+// runtime that has none, before the request creates anything.
+func requireNativeWorkflow(
+	runner *nativeWorkflowRunner,
+	input TurnRequest,
+) error {
+	if runner != nil || !requiresNativeWorkflow(input) {
+		return nil
 	}
 
-	return r.runLease(ctx, prepared, releaseAdmission)
+	return ctxerrors.Wrap(
+		commerr.ErrInvalidState, "turn settings require native workflows")
 }
 
 // attachPublisher builds the turn's publisher over the sinks given, always
@@ -614,11 +636,23 @@ func (r *Runtime) acquireTurnSlot(ctx context.Context) (func(), error) {
 	}
 }
 
+// withRequestID gives a request with no ID one, so the turn's logs, hooks and
+// stored rows all name the same ID.
+func withRequestID(input TurnRequest) TurnRequest {
+	if input.RequestID == uuid.Nil {
+		input.RequestID = uuid.New()
+	}
+
+	return input
+}
+
 //nolint:funlen // Turn creation has one contiguous failure-safe lease boundary.
 func (r *Runtime) prepareTurn(
 	ctx context.Context,
 	input TurnRequest,
 ) (*preparedTurn, error) {
+	input = withRequestID(input)
+
 	requestCtx := ctxscope.Set(
 		ctx,
 		ctxscope.Attr("request_id", input.RequestID.String()),
@@ -652,9 +686,9 @@ func (r *Runtime) prepareTurn(
 		return nil, err
 	}
 
-	turn, lease, err := r.openTurn(ctx, input, basis.workspace, &opening)
-	if err != nil {
-		return nil, err
+	turn, lease, openErr := r.openTurn(ctx, input, basis.workspace, &opening)
+	if turn == nil {
+		return nil, openErr
 	}
 
 	turn.observer = r.sessionObserver(opening.opened.Session.ID)
@@ -674,9 +708,16 @@ func (r *Runtime) prepareTurn(
 		turn:            turn,
 		eventBus:        r.eventBus,
 		drainNotices:    r.drainPendingEvents,
+		peekNotices:     r.peekPendingEvents,
+		ackNotices:      r.acknowledgeNoticeBatch,
+		noticeClaims:    &noticeClaims{},
 		pendingEvents:   opening.pendingEvents,
 		snapshot:        basis.snapshot,
 		skillLedger:     opening.assembly.ledger,
+	}
+
+	if openErr != nil {
+		return nil, r.finalizeFailedTurn(ctx, prepared, openErr)
 	}
 
 	executor, generationID, err := r.openTurnExecutor(
@@ -1331,11 +1372,19 @@ func (r *Runtime) openTurn(
 		return turn, lease, nil
 	}
 
-	if err := turn.emit(ctx, EventTypeSessionEvents, sessionEventsPayload{
+	// A failed emit still returns the turn and its lease, because the lease
+	// is held: the caller must finalize the turn or the session stays busy.
+	err = turn.emit(ctx, EventTypeSessionEvents, sessionEventsPayload{
 		Notices: opening.pendingBatch.Notices,
 		Dropped: opening.pendingBatch.Dropped,
-	}); err != nil {
-		return nil, session.Lease{}, ctxerrors.Wrap(
+	})
+
+	// The sink saw this event as it was recorded. publishInitialEvents
+	// replays the opening events later, and must not show it twice.
+	turn.sunkOpeningEvent = len(turn.events)
+
+	if err != nil {
+		return turn, lease, ctxerrors.Wrap(
 			err,
 			"emit pending session events",
 		)
@@ -1597,14 +1646,6 @@ func (r *Runtime) resolveInput(
 	return stored, modelReference, nil
 }
 
-// resolveTurnSession loads the durable session a turn runs against.
-//
-// A request that names a session wins, and the load is what authorizes it: an
-// unknown ID fails here, before any turn record exists, so a forged ID never
-// starts work. A request that names none falls back to the session the
-// configured workspace opened at startup, which is how an embedded
-// one-workspace runtime keeps working. A control-surface runtime has no such
-// session, so it refuses rather than guessing which workspace was meant.
 // turnSessionID names the session a request targets without loading it. The
 // request wins, and a runtime with a configured workspace supplies the
 // fallback. A control-surface runtime has none, so this returns uuid.Nil and
@@ -1617,6 +1658,14 @@ func (r *Runtime) turnSessionID(input TurnRequest) uuid.UUID {
 	return r.sessionID
 }
 
+// resolveTurnSession loads the durable session a turn runs against.
+//
+// A request that names a session wins, and the load is what authorizes it: an
+// unknown ID fails here, before any turn record exists, so a forged ID never
+// starts work. A request that names none falls back to the session the
+// configured workspace opened at startup, which is how an embedded
+// one-workspace runtime keeps working. A control-surface runtime has no such
+// session, so it refuses rather than guessing which workspace was meant.
 func (r *Runtime) resolveTurnSession(
 	ctx context.Context,
 	input TurnRequest,
@@ -1645,23 +1694,49 @@ func (r *Runtime) resolveTurnSession(
 //
 // The controller creates the session row and the worker only resumes it, so
 // "who created the session" cannot decide sessionStart. Durable turn history
-// can, and it also survives a worker restart. The caller asks before it
-// records the turn that is about to run; a concurrent turn on the same session
-// is rejected by the lease, so only one of them can go on to run the hook.
+// can, and it also survives a worker restart. A turn that failed before it
+// emitted turn.started never reached its opening hooks, so it does not count:
+// the next turn is still the first. The caller asks before it records the turn
+// that is about to run; a concurrent turn on the same session is rejected by
+// the lease, so only one of them can go on to run the hook.
 func (r *Runtime) isFirstTurn(
 	ctx context.Context,
 	sessionID uuid.UUID,
 ) (bool, error) {
-	page, err := r.store.ListTurns(
-		ctx,
-		sessionID,
-		session.ListTurnsOptions{Limit: 1},
-	)
-	if err != nil {
-		return false, ctxerrors.Wrap(err, "list session turns")
+	options := session.ListTurnsOptions{Limit: session.MaximumPageLimit}
+
+	for {
+		page, err := r.store.ListTurns(ctx, sessionID, options)
+		if err != nil {
+			return false, ctxerrors.Wrap(err, "list session turns")
+		}
+
+		for _, turn := range page.Items {
+			if turn.State != models.TurnStateFailed {
+				return false, nil
+			}
+		}
+
+		if !page.HasMore {
+			break
+		}
+
+		options.Offset += len(page.Items)
 	}
 
-	return len(page.Items) == 0, nil
+	started, err := r.store.ListEvents(
+		ctx,
+		sessionID,
+		session.ListEventsOptions{
+			Limit:      1,
+			EventTypes: []string{EventTypeTurnStarted},
+		},
+	)
+	if err != nil {
+		return false, ctxerrors.Wrap(err, "list session turn start events")
+	}
+
+	return len(started.Items) == 0, nil
 }
 
 // validateTurnInput rejects a request the runtime cannot run.
@@ -1836,10 +1911,7 @@ func (r *Runtime) saveSnapshots(
 		return "", "", ctxerrors.Wrap(err, "marshal context manifest")
 	}
 
-	contextHash := hash(strings.Join(
-		[]string{snapshot.Hash(), contextContent},
-		systemSectionGap,
-	))
+	contextHash := session.ContextSnapshotHash(string(manifest), contextContent)
 	if err := r.store.SaveContextSnapshot(ctx, &models.ContextSnapshot{
 		Hash:            contextHash,
 		ManifestJSON:    string(manifest),
@@ -1860,7 +1932,7 @@ func (r *Runtime) savePromptSnapshot(
 	ctx context.Context,
 	systemPrompt string,
 ) (string, error) {
-	promptHash := hash(systemPrompt)
+	promptHash := session.PromptSnapshotHash(systemPrompt)
 	if err := r.store.SavePromptSnapshot(ctx, &models.PromptSnapshot{
 		Hash:            promptHash,
 		EffectivePrompt: systemPrompt,
@@ -2685,14 +2757,23 @@ func (p *preparedTurn) onMessageInjection(
 		return err
 	}
 
+	noticeIDs := p.noticeClaims.take(injection.Content)
+
 	p.turn.appendMessage(session.MessageInput{
 		Role:      role,
 		Content:   injection.Content,
 		Workspace: p.workspace,
 		Injected:  true,
+		NoticeIDs: noticeIDs,
 	})
 
-	return p.turn.checkpoint(ctx)
+	if err := p.turn.checkpoint(ctx); err != nil {
+		return err
+	}
+
+	p.noticeClaims.release(noticeIDs)
+
+	return nil
 }
 
 // onToolImage stores the message that attaches an image a tool read. The
@@ -3082,16 +3163,17 @@ func (t *runtimeTurn) publishInitialEvents() error {
 
 	t.mutex.Lock()
 	sink := t.sink
+	sunkOpening := t.sunkOpeningEvent
 	events := append([]Event(nil), t.events[:t.checkpointedEvents]...)
 	t.mutex.Unlock()
 	t.sinkMutex.Unlock()
 
-	for _, event := range events {
+	for index, event := range events {
 		if t.observer != nil {
 			t.observer(event)
 		}
 
-		if sink == nil {
+		if sink == nil || index+1 == sunkOpening {
 			continue
 		}
 
@@ -3147,7 +3229,7 @@ func (t *runtimeTurn) messageSnapshot() []session.MessageInput {
 }
 
 // markToolStarted records the call's start so the result hook can report a
-// duration. Returns the elapsed time and clears the entry.
+// duration and its name.
 func (t *runtimeTurn) markToolStarted(callID, name string) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
@@ -3164,6 +3246,8 @@ func (t *runtimeTurn) markToolStarted(callID, name string) {
 	t.toolNames[callID] = name
 }
 
+// toolDuration returns the time since markToolStarted for the call and clears
+// its entry. It returns zero for a call that was never marked.
 func (t *runtimeTurn) toolDuration(callID string) time.Duration {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
@@ -3221,11 +3305,13 @@ func (t *runtimeTurn) pendingTranscript() pendingTranscript {
 
 // checkpoint makes everything produced since the last checkpoint durable.
 //
-// record calls it for every event, streamed deltas included. In a worker this
+// record calls it for every event except a stream delta held for batching,
+// which waits for the next write (see holdStreamDelta). In a worker this
 // is also the live path: the controller publishes events to WebSocket clients
 // only after the checkpoint holding them is written, so a client never sees an
 // event the database does not hold. A process killed mid-turn therefore keeps
-// every tool call, assistant message, and delta the turn already produced.
+// every tool call and assistant message the turn already produced, and the
+// deltas written before its last batch.
 func (t *runtimeTurn) checkpoint(ctx context.Context) error {
 	if t.store == nil {
 		return nil

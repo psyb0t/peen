@@ -2,9 +2,11 @@ package server
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
 	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
 	"github.com/psyb0t/aichteeteapee"
 	"github.com/psyb0t/aichteeteapee/serbewr/middleware"
@@ -13,10 +15,12 @@ import (
 	apispec "github.com/psyb0t/peen/api"
 )
 
-// specValidator validates every declared API request before it reaches the
-// generated handler. Unknown paths pass through so ServeMux retains its normal
-// 404 and 405 behavior.
-func specValidator() (middleware.Middleware, error) {
+// specRouter routes a request to its OpenAPI operation. It is built once from
+// the embedded spec, which both request validation and the metrics route
+// label read.
+//
+//nolint:gochecknoglobals // Built once from the embedded spec, then read only.
+var specRouter = sync.OnceValues(func() (routers.Router, error) {
 	spec, err := openapi3.NewLoader().LoadFromData(apispec.Spec)
 	if err != nil {
 		return nil, ctxerrors.Wrap(err, "load OpenAPI document")
@@ -25,6 +29,18 @@ func specValidator() (middleware.Middleware, error) {
 	router, err := legacyrouter.NewRouter(spec)
 	if err != nil {
 		return nil, ctxerrors.Wrap(err, "build OpenAPI request router")
+	}
+
+	return router, nil
+})
+
+// specValidator validates every declared API request before it reaches the
+// generated handler. Unknown paths pass through so ServeMux retains its normal
+// 404 and 405 behavior.
+func specValidator() (middleware.Middleware, error) {
+	router, err := specRouter()
+	if err != nil {
+		return nil, err
 	}
 
 	return func(next http.Handler) http.Handler {

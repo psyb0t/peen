@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/elelem"
 	"github.com/psyb0t/elelem/elelemtest"
 	"github.com/psyb0t/peen/pkg/peen"
@@ -173,6 +175,84 @@ func TestSubscriptionReceivesChildAfterParentEnds(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, agents.Agents, 1)
 	assert.Equal(t, peen.AgentRunStateCompleted, agents.Agents[0].State)
+	assertChildControlSurface(t, runtime, session, agents.Agents[0].AgentRunID)
+}
+
+// assertChildControlSurface reads one finished child through every Agents and
+// compaction read, and checks that a second session cannot reach it.
+func assertChildControlSurface(
+	t *testing.T,
+	runtime *peen.Runtime,
+	session *peen.Session,
+	childID string,
+) {
+	t.Helper()
+	ctx := context.Background()
+	agents := session.Agents()
+
+	child, err := agents.Get(ctx, childID)
+	require.NoError(t, err)
+	assert.Equal(t, childID, child.AgentRunID)
+	assert.Equal(t, peen.AgentRunStateCompleted, child.State)
+
+	events, err := agents.Events(ctx, childID, peen.CursorRequest{Limit: 100})
+	require.NoError(t, err)
+	assert.Equal(t, childID, events.AgentRunID)
+	assert.NotEmpty(t, events.Events)
+
+	messages, err := agents.Messages(ctx, childID, peen.PageRequest{Limit: 100})
+	require.NoError(t, err)
+	assert.NotEmpty(t, messages.Messages)
+
+	compactions, err := agents.Compactions(ctx, childID, peen.PageRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, compactions.Compactions)
+
+	_, err = agents.Compaction(ctx, childID, uuid.NewString())
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+
+	rootCompactions, err := session.Compactions(ctx, peen.PageRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, rootCompactions.Compactions)
+
+	_, err = session.Compaction(ctx, uuid.NewString())
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+
+	// A finished child accepts neither a message nor a second cancel as work.
+	_, err = agents.Send(ctx, childID, "more work")
+	require.Error(t, err)
+
+	cancelled, err := agents.Cancel(ctx, childID)
+	require.NoError(t, err)
+	assert.Equal(t, childID, cancelled.AgentRunID)
+	assert.Equal(t, peen.AgentRunStateCompleted, cancelled.State)
+
+	for _, invalid := range []string{"", "not-a-uuid", uuid.Nil.String()} {
+		_, err = agents.Get(ctx, invalid)
+		require.ErrorIs(t, err, commerr.ErrValidationFailed, invalid)
+
+		_, err = agents.Send(ctx, invalid, "message")
+		require.Error(t, err, invalid)
+	}
+
+	other, err := runtime.OpenSession(ctx, peen.OpenSessionOptions{
+		Workspace: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	otherAgents := other.Agents()
+	_, err = otherAgents.Get(ctx, childID)
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+	_, err = otherAgents.Events(ctx, childID, peen.CursorRequest{})
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+	_, err = otherAgents.Messages(ctx, childID, peen.PageRequest{})
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+	_, err = otherAgents.Compactions(ctx, childID, peen.PageRequest{})
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+	_, err = otherAgents.Cancel(ctx, childID)
+	require.ErrorIs(t, err, commerr.ErrNotFound)
+	_, err = otherAgents.Send(ctx, childID, "cross-session message")
+	require.Error(t, err)
 }
 
 func waitForSubscriptionEvent(t *testing.T, channel <-chan peen.Event, eventType string) peen.Event {

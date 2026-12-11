@@ -51,6 +51,10 @@ func (r *Runtime) expandMCPPrompt(
 		return input, err
 	}
 
+	// A session with no mcp.json when its worker started may have one now,
+	// and the turn's own refresh comes after admission.
+	r.mcp.Refresh(ctx)
+
 	if !slices.Contains(r.mcp.PromptServers(), server) {
 		return input, ctxerrors.Wrapf(commerr.ErrValidationFailed,
 			"no running MCP server named %q offers prompts", server)

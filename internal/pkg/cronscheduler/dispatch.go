@@ -3,6 +3,8 @@ package cronscheduler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -23,7 +25,7 @@ func (s *Scheduler) recordSkipped(
 	scheduled, now time.Time,
 	reason string,
 ) error {
-	_, err := s.options.Store.ClaimRun(ctx, &models.CronRun{
+	recorded, err := s.options.Store.ClaimRun(ctx, &models.CronRun{
 		ID: uuid.New(), JobName: name, ScheduledAt: scheduled,
 		FinishedAt: &now, State: models.CronRunStateSkipped, Error: reason,
 	})
@@ -31,10 +33,28 @@ func (s *Scheduler) recordSkipped(
 		return ctxerrors.Wrap(err, "record skipped cron occurrence")
 	}
 
-	ctxscope.GetLogger(ctx).Info("scheduled occurrence skipped",
-		"job_name", name, "reason", reason)
+	// An occurrence that already has a row keeps it, so nothing was skipped
+	// here and nothing is reported.
+	if recorded {
+		ctxscope.GetLogger(ctx).Info("scheduled occurrence skipped",
+			"job_name", name, "reason", reason)
+	}
 
 	return nil
+}
+
+// logPanic records a recovered panic with its type and stack. The value is
+// left out because it can carry prompt or provider text.
+func logPanic(
+	ctx context.Context,
+	message, jobName, reason string,
+	recovered any,
+) {
+	ctxscope.GetLogger(ctx).Error(message,
+		"job_name", jobName, "reason", reason,
+		"panic_type", fmt.Sprintf("%T", recovered),
+		"stack", string(debug.Stack()),
+	)
 }
 
 // fire runs under mutex, so claiming and marking a job active precede the
@@ -86,8 +106,8 @@ func (s *Scheduler) execute(
 	defer s.releaseJob(job.Name)
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			ctxscope.GetLogger(ctx).Error("scheduled run panicked",
-				"job_name", job.Name, "reason", reasonRunPanicked)
+			logPanic(ctx, "scheduled run panicked", job.Name,
+				reasonRunPanicked, recovered)
 			s.finish(ctx, run, models.CronRunStateFailed,
 				cronstore.ErrorRunFailed)
 		}

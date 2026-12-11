@@ -309,9 +309,6 @@ func (r *Runtime) messageAgentRun(
 	return &MessageRunResult{SessionID: sessionID, Queued: true}, nil
 }
 
-// validateAgentRunMessage refuses an empty message and any turn setting. A
-// message to a child starts no turn, so a setting would have nothing to
-// change.
 // deliverInProcess hands text to a child run that has no durable inbox. Only
 // a durable inbox stores images, so such a child refuses them.
 func deliverInProcess(
@@ -329,6 +326,9 @@ func deliverInProcess(
 	return registry.Deliver(ctx, runID, text)
 }
 
+// validateAgentRunMessage refuses an empty message and any turn setting. A
+// message to a child starts no turn, so a setting would have nothing to
+// change.
 func validateAgentRunMessage(request MessageRequest) error {
 	if strings.TrimSpace(request.Message) == "" {
 		return ctxerrors.Wrap(commerr.ErrValidationFailed, "message")

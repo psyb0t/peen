@@ -122,6 +122,27 @@ func TestExecutionContextIsStoredCompactedAndReadBackExactly(t *testing.T) {
 	assert.Equal(t, created.ID, again.ID)
 }
 
+// A context that has the shape of a compacted document, as only a forged one
+// can, is stored and read back as the data it is. Its fake reference is never
+// followed into another session's blob.
+func TestEnvelopeShapedContextIsReadBackAsData(t *testing.T) {
+	t.Parallel()
+	store, _ := openTestStore(t)
+	session := newTestSession(t.Context(), t, store)
+	lease := startAgentRunTestTurn(t.Context(), t, store, session.ID)
+
+	input := executionTestInput(lease.TurnID)
+	input.Context = json.RawMessage(`{"<peen-blobs>":` +
+		`{"<peen-blob>":"` + strings.Repeat("a", 64) + `"}}`)
+
+	created, err := store.CreateExecution(t.Context(), session.ID, input)
+	require.NoError(t, err)
+
+	read, err := store.GetExecution(t.Context(), session.ID, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(input.Context), read.ContextJSON)
+}
+
 func TestContentBlobStoreAcceptsOnlyMatchingBlobs(t *testing.T) {
 	t.Parallel()
 	store, _ := openTestStore(t)

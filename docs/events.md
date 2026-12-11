@@ -117,7 +117,7 @@ The `agent.*` events from a child are the exception. A child of the root reports
 
 Before admitting an automatic turn, Peen checks that its source notice is still pending in the turn's opening batch. A child event or process job completion cannot start a turn while its source run, source turn or any ancestor remains cancelled or paused, even when a handler requests `wake`. Job events use the stored job owner. The notice stays queued. Completion or failure alone does not block a report. Unrelated user work can still start and read queued notices without resuming the stopped tree.
 
-`PEEN_MAX_EVENT_WAKES_PER_HOUR=0` removes the cap. Peen keeps the count in memory, per process, so it starts over when Peen restarts.
+A wake whose turn Peen then refuses because a message started a turn first does not count against the cap. `PEEN_MAX_EVENT_WAKES_PER_HOUR=0` removes the cap. Peen keeps the count in memory, per process, so it starts over when Peen restarts.
 
 A woken turn runs in the session's worker in the session's agent space, the same as a turn a client sends, and streams to every client watching the session.
 

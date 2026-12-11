@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/peen/internal/pkg/control"
 	"github.com/psyb0t/peen/internal/pkg/http/api"
+	"github.com/psyb0t/peen/internal/pkg/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,6 +98,65 @@ func TestSessionIDCompletionIsBounded(t *testing.T) {
 	assert.Equal(t, int32(0), <-pages)
 	assert.Equal(t, int32(200), <-pages)
 	assert.Empty(t, pages)
+}
+
+// A scan that stops at its cap while sessions remain must not claim the list
+// is complete, so a client can fall back to listSessions.
+func TestSessionIDCompletionReportsMoreWhenTheScanCapStopsIt(t *testing.T) {
+	t.Parallel()
+	var pages atomic.Int32
+	boundary := &testBoundary{sessions: func(
+		_ context.Context, p api.ListSessionsParams,
+	) (api.SessionPage, error) {
+		pages.Add(1)
+		items := make([]api.Session, 0, *p.Limit)
+		for range *p.Limit {
+			items = append(items, api.Session{Id: uuid.New()})
+		}
+
+		return api.SessionPage{
+			Items: items, Limit: *p.Limit, Offset: *p.Offset, HasMore: true,
+		}, nil
+	}}
+	client := testClient(t, boundary.dependencies())
+	// A UUID's text never holds a letter past f, so nothing matches.
+	values := completeArgument(t, client,
+		sessionCompletion("peen://session/{sessionId}", "zz"))
+	assert.Empty(t, values.Values)
+	assert.True(t, values.HasMore)
+	assert.EqualValues(t, maxCompletionScanned/session.MaximumPageLimit,
+		pages.Load())
+}
+
+// Policy is checked for a match only while it could still be returned.
+func TestSessionIDCompletionChecksPolicyOnlyForCandidates(t *testing.T) {
+	t.Parallel()
+	var checks atomic.Int32
+	boundary := &testBoundary{
+		guard: func(context.Context, uuid.UUID) error {
+			checks.Add(1)
+
+			return nil
+		},
+		sessions: func(
+			_ context.Context, p api.ListSessionsParams,
+		) (api.SessionPage, error) {
+			items := make([]api.Session, 0, *p.Limit)
+			for range *p.Limit {
+				items = append(items, api.Session{Id: uuid.New()})
+			}
+
+			return api.SessionPage{
+				Items: items, Limit: *p.Limit, HasMore: true,
+			}, nil
+		},
+	}
+	client := testClient(t, boundary.dependencies())
+	values := completeArgument(t, client,
+		sessionCompletion("peen://session/{sessionId}", ""))
+	assert.Len(t, values.Values, maxCompletionValues)
+	assert.True(t, values.HasMore)
+	assert.LessOrEqual(t, checks.Load(), int32(maxCompletionValues+1))
 }
 
 func TestPathCompletion(t *testing.T) {

@@ -57,7 +57,20 @@ func Start(ctx context.Context, options Options) (*Store, error) {
 		)
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	// A retention of zero or less puts the prune cutoff at now or later, and
+	// every prune would then delete every row.
+	if options.Retention <= 0 {
+		return nil, ctxerrors.Wrapf(
+			commerr.ErrValidationFailed,
+			"metrics retention must be positive, got %s",
+			options.Retention,
+		)
+	}
+
+	// Only Close stops the writer. The caller's context ends when shutdown
+	// starts, before the workers whose last observations are still on the
+	// way have stopped.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	store := &Store{
 		storage:   options.Storage,

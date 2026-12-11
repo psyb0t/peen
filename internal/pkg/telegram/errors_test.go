@@ -127,6 +127,93 @@ func TestResponseErrorsStayPrivate(t *testing.T) {
 	}
 }
 
+func TestAPIFailuresAreToldApart(t *testing.T) {
+	t.Parallel()
+	testCases := []struct {
+		name       string
+		status     int
+		body       string
+		sentinel   error
+		code       int
+		retryAfter time.Duration
+	}{
+		{
+			"revoked token", http.StatusUnauthorized,
+			`{"ok":false,"error_code":401,"description":"private response"}`,
+			commerr.ErrPermissionDenied, 401, 0,
+		},
+		{
+			"forbidden", http.StatusForbidden,
+			`{"ok":false,"error_code":403,"description":"private response"}`,
+			commerr.ErrPermissionDenied, 403, 0,
+		},
+		{
+			"second poller", http.StatusConflict,
+			`{"ok":false,"error_code":409,"description":"private response"}`,
+			commerr.ErrConflict, 409, 0,
+		},
+		{
+			"rate limit", http.StatusTooManyRequests,
+			`{"ok":false,"error_code":429,"description":"private response",` +
+				`"parameters":{"retry_after":7}}`,
+			commerr.ErrRateLimited, 429, 7 * time.Second,
+		},
+		{
+			"ok false on a 200", http.StatusOK,
+			`{"ok":false,"error_code":429,"parameters":{"retry_after":3}}`,
+			commerr.ErrRateLimited, 429, 3 * time.Second,
+		},
+		{
+			"bad gateway without a body", http.StatusBadGateway, "",
+			commerr.ErrUnavailable, 502, 0,
+		},
+		{
+			"unknown code", http.StatusBadRequest,
+			`{"ok":false,"error_code":400,"description":"private response"}`,
+			commerr.ErrUnavailable, 400, 0,
+		},
+		{
+			"negative retry", http.StatusTooManyRequests,
+			`{"ok":false,"error_code":429,"parameters":{"retry_after":-5}}`,
+			commerr.ErrRateLimited, 429, 0,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := testClient(t, func(
+				w http.ResponseWriter, _ *http.Request,
+			) {
+				w.WriteHeader(tc.status)
+				_, err := io.WriteString(w, tc.body)
+				require.NoError(t, err)
+			})
+			_, err := client.SendMessage(t.Context(), 12, "hello")
+			assertSafeError(t, err)
+			require.ErrorIs(t, err, tc.sentinel)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, tc.code, apiErr.Code)
+			assert.Equal(t, tc.retryAfter, RetryAfter(err))
+		})
+	}
+}
+
+func TestTransportFailuresCarryNoAPICode(t *testing.T) {
+	t.Parallel()
+	client, err := newClient(testToken, apiBaseURL, &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, io.ErrUnexpectedEOF
+		}),
+	})
+	require.NoError(t, err)
+	_, err = client.GetUpdates(t.Context(), 0, 0)
+	require.ErrorIs(t, err, commerr.ErrUnavailable)
+	var apiErr *APIError
+	assert.False(t, errors.As(err, &apiErr))
+	assert.Zero(t, RetryAfter(err))
+}
+
 func TestRequestCancellationIsSafe(t *testing.T) {
 	t.Parallel()
 	started := make(chan struct{})

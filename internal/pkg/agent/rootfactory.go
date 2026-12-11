@@ -55,6 +55,10 @@ func (r *Runtime) restoreRootWorkflowTurn(
 
 	if err := r.bindRootWorkflowInbox(ctx, restored,
 		input.ExecutionID); err != nil {
+		// The claim is held, but no scope or queue exists to use or release
+		// it, so the session would stay busy.
+		r.store.ReleaseTurn(lease)
+
 		return nil, nil, ctxerrors.Wrap(err, "bind restored root inbox")
 	}
 
@@ -174,6 +178,9 @@ func (r *Runtime) rootWorkflowPrepared(
 		reasoningEffort:    conversation.ReasoningEffort,
 		eventBus:           r.eventBus,
 		drainNotices:       r.drainPendingEvents,
+		peekNotices:        r.peekPendingEvents,
+		ackNotices:         r.acknowledgeNoticeBatch,
+		noticeClaims:       &noticeClaims{},
 		workerGenerationID: workerGenerationReference(r.workerGenerationID),
 		opened: &session.OpenSessionResult{
 			Session: storedSession, Created: conversation.Root.SessionCreated,

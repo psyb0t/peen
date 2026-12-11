@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	dabluveees "github.com/psyb0t/aichteeteapee/serbewr/dabluvee-es"
+	"github.com/psyb0t/ctxerrors"
 	api "github.com/psyb0t/peen/internal/pkg/http/api"
 	"github.com/stretchr/testify/require"
 )
@@ -209,21 +210,38 @@ func readRealHarnessWebSocketEvent(
 ) dabluveees.Event {
 	t.Helper()
 
-	// Renewed per frame. A turn that keeps emitting live events is slow,
-	// not stuck, and one absolute deadline cannot tell those apart.
-	require.NoError(t, connection.SetReadDeadline(
-		time.Now().Add(realHarnessIdleTimeout),
-	))
-
-	event := dabluveees.Event{}
+	event, err := tryReadRealHarnessWebSocketEvent(connection)
 	require.NoErrorf(
 		t,
-		connection.ReadJSON(&event),
+		err,
 		"Peen output:\n%s",
 		process.output.String(),
 	)
 
 	return event
+}
+
+// tryReadRealHarnessWebSocketEvent reads one live frame and returns the read
+// error instead of failing the test, so a goroutine that is not the test's can
+// hand the error to the test goroutine.
+func tryReadRealHarnessWebSocketEvent(
+	connection *websocket.Conn,
+) (dabluveees.Event, error) {
+	event := dabluveees.Event{}
+
+	// Renewed per frame. A turn that keeps emitting live events is slow,
+	// not stuck, and one absolute deadline cannot tell those apart.
+	if err := connection.SetReadDeadline(
+		time.Now().Add(realHarnessIdleTimeout),
+	); err != nil {
+		return event, ctxerrors.Wrap(err, "set websocket read deadline")
+	}
+
+	if err := connection.ReadJSON(&event); err != nil {
+		return event, ctxerrors.Wrap(err, "read websocket event")
+	}
+
+	return event, nil
 }
 
 // realHarnessEventSession reads the session every live frame must name, so a
@@ -245,6 +263,8 @@ func realHarnessEventSession(
 	return sessionID
 }
 
+// listRealHarnessMessages pages the transcript to its end, because a turn of
+// many tool rounds stores more messages than one page holds.
 func listRealHarnessMessages(
 	t *testing.T,
 	baseURL, apiToken string,
@@ -252,25 +272,30 @@ func listRealHarnessMessages(
 ) []api.Message {
 	t.Helper()
 
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		baseURL+realHarnessMessagesPath+"?limit=200&order=asc",
-		nil,
-	)
-	require.NoError(t, err)
-	setRealHarnessSessionHeaders(request, apiToken, sessionID)
+	messages := make([]api.Message, 0, realHarnessPageLimit)
+	for offset := 0; offset < realHarnessMaxEvents; offset += realHarnessPageLimit {
+		page := getRealHarnessJSON[api.MessagePage](
+			t,
+			fmt.Sprintf(
+				"%s%s?order=asc&limit=%d&offset=%d",
+				baseURL,
+				realHarnessMessagesPath,
+				realHarnessPageLimit,
+				offset,
+			),
+			apiToken,
+			sessionID,
+		)
 
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, response.Body.Close()) }()
-	require.Equal(t, http.StatusOK, response.StatusCode)
+		messages = append(messages, page.Items...)
+		if !page.HasMore {
+			return messages
+		}
+	}
 
-	page := api.MessagePage{}
-	require.NoError(t, json.NewDecoder(response.Body).Decode(&page))
-	require.False(t, page.HasMore)
+	require.Failf(t, "transcript did not end", "read %d messages", len(messages))
 
-	return page.Items
+	return nil
 }
 
 // listRealHarnessEvents pages the durable event stream to its end.

@@ -4,6 +4,8 @@ package dockerworker_test
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -28,7 +30,7 @@ func TestDockerWorkerEntrypointDropsToTheHostAccount(t *testing.T) {
 
 	assert.False(t, result.SudoAllowed, "an ordinary profile grants no sudo")
 	assert.False(t, result.DockerSocketPresent, "no Docker socket is mounted")
-	assert.False(t, result.NetworkReachable, "the network is disabled")
+	assert.Zero(t, result.NetworkInterfaces, "the network is disabled")
 
 	assert.True(t, result.ConfigReadable, "the configuration mount is readable")
 	assert.False(t, result.ConfigWritable, "the configuration is read-only")
@@ -77,12 +79,66 @@ func TestDockerWorkerWritableLearnedDirectory(t *testing.T) {
 		"the rest of the configuration stays read-only")
 }
 
+// TestDockerWorkerSudoProfileGrantsSudo runs the entrypoint's sudo grant
+// for a `sudo: true` profile against the real image.
+func TestDockerWorkerSudoProfileGrantsSudo(t *testing.T) {
+	requireOptIn(t)
+
+	identity := requireNonRootIdentity(t)
+	space := sealedSpace(t)
+	space.Sudo = true
+	require.NoError(t, space.Validate())
+
+	_, result := runEntrypointProbeIn(t, identity, space, false)
+
+	assert.True(t, result.SudoAllowed,
+		"a sudo profile runs sudo without a password")
+	assert.Equal(t, identity.UID, result.UID,
+		"sudo is granted to the host account, which the probe still runs as")
+	assert.Equal(t, identity.Username, result.Username)
+}
+
+// TestDockerWorkerJoinsSupplementaryGroups runs the entrypoint's group
+// branch against the real image, for a group the image already has and for
+// one it must create.
+func TestDockerWorkerJoinsSupplementaryGroups(t *testing.T) {
+	requireOptIn(t)
+
+	identity := requireNonRootIdentity(t)
+	identity.SupplementaryGIDs = []int{existingImageGID, missingImageGID}
+	require.NoError(t, identity.Validate())
+
+	_, result := runEntrypointProbeIn(t, identity, sealedSpace(t), false)
+
+	groups := strings.Fields(result.Groups)
+	assert.Contains(t, groups, strconv.Itoa(identity.GID))
+	assert.Contains(t, groups, strconv.Itoa(existingImageGID))
+	assert.Contains(t, groups, strconv.Itoa(missingImageGID))
+	assert.Equal(t, identity.UID, result.UID)
+	assert.False(t, result.SudoAllowed,
+		"joining groups grants no sudo")
+}
+
 // runEntrypointProbe creates exactly one container from the production
 // request for an auto-evolving sealed worker, runs the probe in it, and
 // returns what the dropped process reported.
 func runEntrypointProbe(
 	t *testing.T,
 	identity docker.HostIdentity,
+	writableLearned bool,
+) (disposableRoot, probeResult) {
+	t.Helper()
+
+	return runEntrypointProbeIn(t, identity, sealedSpace(t), writableLearned)
+}
+
+// runEntrypointProbeIn is runEntrypointProbe for any agent space and host
+// identity. The sealed request checks apply only to the sealed space with no
+// extra groups.
+func runEntrypointProbeIn(
+	t *testing.T,
+	identity docker.HostIdentity,
+	space worker.AgentSpace,
 	writableLearned bool,
 ) (disposableRoot, probeResult) {
 	t.Helper()
@@ -104,12 +160,14 @@ func runEntrypointProbe(
 	// mounts, and security options under test are the real ones.
 	create, err := docker.BuildCreateRequest(docker.LaunchSpec{
 		Document:   document,
-		AgentSpace: sealedSpace(t),
+		AgentSpace: space,
 		Identity:   identity,
 	})
 	require.NoError(t, err)
 
-	assertSealedRequest(t, create, paths, sessionID)
+	if !space.Sudo && len(identity.SupplementaryGIDs) == 0 {
+		assertSealedRequest(t, create, paths, sessionID, writableLearned)
+	}
 
 	probe := paths.probeRequest(t, create, sessionID)
 
@@ -137,6 +195,7 @@ func assertSealedRequest(
 	create docker.CreateRequest,
 	paths disposableRoot,
 	sessionID uuid.UUID,
+	writableLearned bool,
 ) {
 	t.Helper()
 
@@ -152,11 +211,7 @@ func assertSealedRequest(
 		sessionID,
 	)
 
-	targets := make([]string, 0, len(create.Mounts))
-
 	for _, mount := range create.Mounts {
-		targets = append(targets, mount.Target)
-
 		assert.NotEqual(t, dockerSocketPath, mount.Target)
 		assert.NotEqual(
 			t,
@@ -172,23 +227,25 @@ func assertSealedRequest(
 		)
 		assert.False(
 			t,
-			isInside(paths.state, mount.Target) &&
-				!isInside(sessionSocketDir, mount.Target) &&
-				mount.Target != sessionSocketDir,
-			"only this session's socket directory may come from state",
+			mount.Source == paths.state || isInside(paths.state, mount.Source),
+			"no mount may come from the state directory",
 		)
 	}
 
 	assert.ElementsMatch(
 		t,
-		[]string{
-			paths.workspace,
-			paths.config,
-			paths.learned,
-			sessionSocketDir,
+		[]worker.Mount{
+			{Source: paths.workspace, Target: paths.workspace},
+			{Source: paths.config, Target: paths.config, ReadOnly: true},
+			{
+				Source:   paths.learned,
+				Target:   paths.learned,
+				ReadOnly: !writableLearned,
+			},
+			{Source: sessionSocketDir, Target: sessionSocketDir},
 		},
-		targets,
-		"a sealed auto-evolving worker receives exactly four mounts",
+		create.Mounts,
+		"a sealed auto-evolving worker receives exactly these four mounts",
 	)
 }
 
@@ -250,8 +307,9 @@ func assertHostOwnership(
 	assert.EqualValues(t, identity.GID, stat.Gid)
 }
 
-// sealedSpace is the only agent space this suite ever launches: no Docker
-// socket, no sudo, no network, no extra mounts.
+// sealedSpace is the agent space this suite starts from: no Docker socket,
+// no sudo, no network, no extra mounts. A test that needs one privilege
+// changes only that field.
 func sealedSpace(t *testing.T) worker.AgentSpace {
 	t.Helper()
 

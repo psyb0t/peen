@@ -95,10 +95,7 @@ func (h handler) complete(w http.ResponseWriter, r *http.Request) error {
 	stream := streamWriter{
 		response: w,
 		id:       completionIDPrefix + uuid.NewString(),
-		model:    h.dependencies.DefaultModel, created: time.Now().Unix(),
-	}
-	if input.Model != "" {
-		stream.model = input.Model
+		model:    h.responseModel(input), created: time.Now().Unix(),
 	}
 
 	if input.Stream {
@@ -114,6 +111,27 @@ func (h handler) complete(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	return stream.answer(input.Stream, request, result)
+}
+
+// responseModel is the model every chunk and response of one request names:
+// the requested model, else the configured default, else the first model the
+// catalog lists. It is chosen before the first byte is written, so a stream
+// never changes it midway or sends it empty.
+func (h handler) responseModel(input completionRequest) string {
+	if input.Model != "" {
+		return input.Model
+	}
+
+	if h.dependencies.DefaultModel != "" {
+		return h.dependencies.DefaultModel
+	}
+
+	listed := h.dependencies.Models.ListModels().Models
+	if len(listed) != 0 {
+		return listed[0].Name
+	}
+
+	return ""
 }
 
 // WriteUnauthorized gives the mounting authentication middleware the same
@@ -168,12 +186,12 @@ func (s *streamWriter) answer(
 		s.response.Header().Set(headerSessionID, result.SessionID.String())
 	}
 
-	if result.Model != "" {
-		s.model = result.Model
-	}
-
 	if stream {
 		return s.finish(text, result)
+	}
+
+	if result.Model != "" {
+		s.model = result.Model
 	}
 
 	return writeJSON(s.response, http.StatusOK, completion{

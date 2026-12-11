@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/aichteeteapee"
@@ -183,6 +184,31 @@ func requireAPIStatus(
 ) {
 	t.Helper()
 
+	requireStatusFrom(t, integrationInfra, response, wantStatus)
+}
+
+// requireVariantStatus is requireAPIStatus for a response that came from a
+// variant controller, so a failure prints that controller's logs and not the
+// base container's.
+func requireVariantStatus(
+	t *testing.T,
+	variant *testinfra.Infra,
+	response *apiResponse,
+	wantStatus int,
+) {
+	t.Helper()
+
+	requireStatusFrom(t, variant, response, wantStatus)
+}
+
+func requireStatusFrom(
+	t *testing.T,
+	infra *testinfra.Infra,
+	response *apiResponse,
+	wantStatus int,
+) {
+	t.Helper()
+
 	if response.StatusCode == wantStatus {
 		return
 	}
@@ -191,7 +217,7 @@ func requireAPIStatus(
 		context.Background(),
 		requestTimeout,
 	)
-	logs, err := integrationInfra.AppLogs(logContext)
+	logs, err := infra.AppLogs(logContext)
 	cancelLogs()
 	require.NoError(t, err)
 	require.Failf(
@@ -203,6 +229,43 @@ func requireAPIStatus(
 		response.Body,
 		logs,
 	)
+}
+
+// eventually polls condition on the test goroutine until it is true or
+// waitFor has passed. testify's Eventually runs the condition on a goroutine
+// of its own, where a failed require ends only that goroutine and the poll then
+// waits out its whole timeout. Here a failing require in the condition stops
+// the test at once.
+func eventually(
+	t *testing.T,
+	condition func() bool,
+	waitFor time.Duration,
+	tick time.Duration,
+	msgAndArgs ...any,
+) {
+	t.Helper()
+
+	deadline := time.Now().Add(waitFor)
+
+	for {
+		if condition() {
+			return
+		}
+
+		if !time.Now().Before(deadline) {
+			require.Fail(t, "Condition never satisfied", msgAndArgs...)
+
+			return
+		}
+
+		select {
+		case <-t.Context().Done():
+			require.Fail(t, "test ended while waiting", msgAndArgs...)
+
+			return
+		case <-time.After(tick):
+		}
+	}
 }
 
 func authenticatedHeaders() map[string]string {

@@ -170,6 +170,7 @@ func (r *runner) execute(ctx context.Context, parsed scenario) error {
 				filepath.Join(r.outputDir, memoryLogName),
 				interval,
 				r.control.pid,
+				r.control.binary,
 			)
 		}()
 	}

@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/psyb0t/ctxerrors"
+	"github.com/psyb0t/peen/internal/pkg/modeljson"
 )
 
 const promptBlockExtraCapacity = 3
@@ -334,6 +335,11 @@ func (s Snapshot) Agent(name string) (Agent, error) {
 	for _, address := range lookupAddresses(name) {
 		for _, agent := range s.agents {
 			if agent.Name == address {
+				agent.AllowedTools = append(
+					[]string(nil),
+					agent.AllowedTools...,
+				)
+
 				return agent, nil
 			}
 		}
@@ -424,7 +430,7 @@ func (s Snapshot) warningBlock() (PromptBlock, bool, error) {
 		return PromptBlock{}, false, nil
 	}
 
-	encoded, err := json.Marshal(s.warnings)
+	encoded, err := modeljson.Marshal(s.warnings)
 	if err != nil {
 		return PromptBlock{}, false, ctxerrors.Wrap(err,
 			"encode harness diagnostics")

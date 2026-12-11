@@ -57,21 +57,39 @@ func (t tools) visibleSessions(
 	items []api.Session,
 ) ([]api.Session, error) {
 	visible := make([]api.Session, 0, len(items))
+
 	for _, item := range items {
-		err := t.dependencies.Sessions.ValidateWorkspaceSession(ctx, item.Id)
-		if errors.Is(err, commerr.ErrPermissionDenied) ||
-			errors.Is(err, commerr.ErrNotFound) {
-			continue
-		}
-
+		isVisible, err := t.sessionVisible(ctx, item.Id)
 		if err != nil {
-			return nil, ctxerrors.Wrap(err, "validate listed MCP session")
+			return nil, err
 		}
 
-		visible = append(visible, item)
+		if isVisible {
+			visible = append(visible, item)
+		}
 	}
 
 	return visible, nil
+}
+
+// sessionVisible reports whether current policy still admits one listed
+// session. A session policy refuses or that went away is not visible, and any
+// other failure is an error.
+func (t tools) sessionVisible(
+	ctx context.Context,
+	id uuid.UUID,
+) (bool, error) {
+	err := t.dependencies.Sessions.ValidateWorkspaceSession(ctx, id)
+	if errors.Is(err, commerr.ErrPermissionDenied) ||
+		errors.Is(err, commerr.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, ctxerrors.Wrap(err, "validate listed MCP session")
+	}
+
+	return true, nil
 }
 
 func (t tools) getSession(

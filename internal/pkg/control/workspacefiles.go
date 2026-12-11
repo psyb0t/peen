@@ -77,7 +77,7 @@ func listWorkspaceFiles(
 
 func listWorkspaceEntries(
 	ctx context.Context,
-	root workspacefs.Root,
+	root workspacefs.Reader,
 	cleanPath string,
 ) ([]WorkspaceFileEntry, error) {
 	dirEntries, err := root.ReadDir(cleanPath)
@@ -97,6 +97,12 @@ func listWorkspaceEntries(
 		// entry's own metadata is enough. A symbolic link is reported as one
 		// and never followed, wherever it points.
 		info, err := root.Lstat(entryPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The agent removed it after the directory was read, as a
+			// temporary file is. The listing is a snapshot without it.
+			continue
+		}
+
 		if err != nil {
 			return nil, workspaceFileError(err, "inspect workspace entry")
 		}

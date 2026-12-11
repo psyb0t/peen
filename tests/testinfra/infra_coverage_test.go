@@ -102,3 +102,21 @@ func TestAppImageBuildOptionsUseClassicDockerBuilder(t *testing.T) {
 	assert.True(t, options.Remove)
 	assert.True(t, options.ForceRemove)
 }
+
+func TestTestResourcesCarryTheCleanupLabel(t *testing.T) {
+	want := map[string]string{testinfraLabel: testinfraLabelValue}
+
+	for _, coverage := range []appCoverage{
+		{}, {hostDirectory: t.TempDir()},
+	} {
+		request := appContainerRequest(testAppImage, map[string]string{},
+			coverage)
+		assert.Equal(t, want, request.Labels,
+			"a container left by a killed run can be found and removed")
+
+		buildRequest := appImageBuildRequest(t.TempDir(), coverage)
+		options := appImageBuildOptions(&buildRequest, testAppImage)
+		assert.Equal(t, want, options.Labels,
+			"an image left by a killed run can be found and removed")
+	}
+}

@@ -30,6 +30,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/psyb0t/aichteeteapee"
 	"github.com/psyb0t/ctxerrors"
@@ -65,6 +66,23 @@ type Server struct {
 func Start(
 	ctx context.Context,
 	socketPath, upstreamSocketPath string,
+) (*Server, error) {
+	return start(ctx, socketPath, upstreamSocketPath, limits{
+		maxConnections: maxConnections,
+		idleTimeout:    idleTimeout,
+	})
+}
+
+// limits bounds what one worker can hold open on its proxy.
+type limits struct {
+	maxConnections int
+	idleTimeout    time.Duration
+}
+
+func start(
+	ctx context.Context,
+	socketPath, upstreamSocketPath string,
+	bounds limits,
 ) (*Server, error) {
 	if !filepath.IsAbs(socketPath) || !filepath.IsAbs(upstreamSocketPath) {
 		return nil, ctxerrors.Wrap(
@@ -108,12 +126,13 @@ func Start(
 	server.http = &http.Server{
 		Handler:           server.handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       bounds.idleTimeout,
 		BaseContext: func(net.Listener) context.Context {
 			return baseCtx
 		},
 	}
 
-	go server.serve(baseCtx, listener)
+	go server.serve(baseCtx, newLimitListener(listener, bounds.maxConnections))
 
 	ctxscope.GetLogger(ctx).Info(
 		"readonly docker proxy started",

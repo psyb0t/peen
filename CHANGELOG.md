@@ -2,6 +2,150 @@
 
 All notable Peen changes per release. Versions follow [semver](https://semver.org). Peen release history starts at v0.1.0. Entries below that document the Servicepack baseline Peen was created from.
 
+## v0.55.0 (2026-12-10)
+
+Fixes a batch of defects found in a review of every package: a worker socket that could be made to buffer without limit, Docker workers that could never be replaced after one failed stop, turns that ran without their deadline or stayed running after a failure, jobs that outlived their worker, and shutdown closing the database while requests still drained. Before upgrading, move any workspace that sits inside `PEEN_CONFIG_DIR`, and set `PEEN_WORKER_SOCKET_DIR` to an absolute path outside it, because Peen now refuses both.
+
+- Breaking: refuses a workspace that sits inside `PEEN_CONFIG_DIR`, such as `<config>/.agents`, with `403 WORKSPACE_NOT_ALLOWED`. A workspace mount is writable, so such a workspace let one session rewrite the global harness every other session loads. Move the workspace out of the configuration directory.
+- Breaking: refuses to start with a relative `PEEN_WORKER_SOCKET_DIR`, one inside `PEEN_CONFIG_DIR`, or a `PEEN_LEARNED_DIR` that reaches the configuration, state or socket directory through a symlink. Set them to absolute paths outside the configuration directory.
+- Breaking: limits a session to 64 unfinished WebSocket `message.send` frames. A frame past the limit answers `USER_MESSAGE_QUEUE_FULL`, so a client sending faster than the session admits cannot make the controller hold requests without limit. A client that sends in bursts should wait for answers before sending more.
+- Breaking: stops marking the user message `incomplete` when a turn ends by Stop, its deadline or recovery. Only what the turn produced is flagged, as when a turn fails normally.
+- Fixes the controller holding without limit whatever a process on a session's worker socket sent before a newline, also before the worker proved who it was. A frame larger than 32 MiB now ends the connection, and a frame of exactly 32 MiB, which a sender could already send, is now accepted.
+- Fixes connections to a session's worker socket that never registered. Each one now has 30 seconds to say hello, and at most 4 may wait at once.
+- Fixes a context or prompt snapshot stored under a hash that is not the hash of its content. The store now refuses it, so one worker cannot fix another session's stored prompt or context in advance. The context snapshot hash now covers the stored manifest and content, so a turn's context hash differs from the one an earlier version recorded for the same files.
+- Fixes a Docker session that could never start a worker again after one failed stop, for example after its container was removed by hand. A container that is already gone counts as stopped, a failed stop is retried, and the supervisor settles and replaces a worker whose stop failed.
+- Fixes a Docker image named without a tag pulling every tag of its repository. It pulls `latest`, as the `docker` command does.
+- Fixes `PEEN_COMPACTION_TARGET_PERCENT` never reaching the workers that compact, so they always used `50`.
+- Fixes a session moved to another agent space keeping its old worker when the stop at the move failed or the request was cancelled. The next turn replaces a worker that runs in an agent space the session no longer names.
+- Fixes a stopping worker leaving its background jobs running on the host. The worker stops its jobs, bounded by 10 seconds, before it exits.
+- Fixes a turn started from held-back input running with no turn deadline when `PEEN_TURN_TIMEOUT` is set.
+- Fixes a turn whose opening `session.events` frame could not be delivered staying running and leaving the session busy.
+- Fixes a turn whose final write failed staying `running` with no owner. It ends `failed`.
+- Fixes `readFile` on a line longer than the tool result limit returning no lines and the same offset again. It returns the start of that line, says it was cut, and moves the offset past it.
+- Fixes a provider failure while producing structured output leaving a paused root execution that a resume could not run. The execution ends `failed`.
+- Fixes one execution that could not be signalled, or one held-back message that could not be prepared, failing a finished turn and stopping the worker from starting. Each is logged and retried later.
+- Fixes a child agent whose execution was saved but not yet scheduled being reported to the parent as a failed launch while it still ran later.
+- Fixes an MCP server ending the `<mcpPrompt>` block early through an image's media type. Media and part types in prompt notes are escaped, cleaned of control characters, and cut to 100 bytes.
+- Fixes a panic while starting an MCP server crashing the worker later, and a server whose start a cancelled turn interrupted staying failed until `mcp.json` changed.
+- Fixes an invalid regular expression in a `hooks.yaml` input matcher failing every turn in the workspace. The file is skipped with a warning, as the docs say.
+- Fixes an optional harness file that cannot be used failing the whole resolve in a virtual workspace, and one unreadable directory hiding the `AGENTS.md` files in the directories after it.
+- Fixes a path pattern with a non-ASCII character, in a hook matcher or a scoped rule, never matching.
+- Fixes a hook command whose child kept its output open running past its timeout. The hook's whole process group is killed.
+- Fixes `applyPatch` joining two lines when it adds lines after the last line of a file that has no final newline.
+- Fixes `listJobs` hiding the newest jobs once a session has more than the list holds. It keeps the newest ones, still oldest first.
+- Fixes memory that grew with every job a session ran. A worker keeps its 256 most recent finished jobs in memory, and job output that arrives faster than it can be stored is cut to the newest lines with a line that says how many were dropped.
+- Fixes one failed store call in the cron scheduler stopping the controller. The job is logged and tried again on the next pass.
+- Fixes one failed request to Telegram at startup ending the bot. It retries every second, as polling does.
+- Fixes `peen exec` also running the cron scheduler and Telegram polling for its one turn.
+- Fixes shutdown closing SQLite while the control API still drained requests. It waits up to 5 seconds for the API, cron, and Telegram to finish, and stops session workers side by side instead of one after another.
+- Fixes `peen session attach` giving up when the controller stayed down longer than the first reconnect wait. It keeps backing off until the controller answers.
+- Fixes turns ended by Stop, their deadline, or a failure never being counted in `peen_agent_turns_total` and the turn duration metrics.
+- Fixes a client creating a metric series for every HTTP method it invents. Methods outside the standard set are recorded as `other`.
+- Fixes a worker growing the controller's metric series without limit by reporting many combinations of a few label values. The cap of 256 per measurement kind now counts each combination of name, stage, and function, and every combination past it is recorded under one `other` series.
+- Fixes metrics recorded during shutdown being lost without being counted as dropped.
+- Fixes a compaction refusing, or leaving out, the messages of a turn that ended without completing.
+- Fixes a document stored with the shape of a compacted one being read back as references to other blobs, and an expanded document having no size limit.
+- Fixes `pkg/peen` records dropping `paused` on agent runs, `images` on agent run messages, `agentRunId` on jobs, and `output` and `outputError` on turns. `TranscriptEvent.ParentToolCallID` is deprecated: no API returns it, so it is always nil.
+- Fixes an OpenAI request by workspace being refused with 400 over earlier messages that Peen would not send, such as a history holding more images than `PEEN_MAX_IMAGES_PER_MESSAGE` in total or a remote image URL. The history is now checked only when the request creates the workspace's session, and a refused history creates no session.
+- Fixes a message sent while a turn's `turnStop` hooks run being folded into that finishing turn, and a child agent's report that arrives then forcing another model round. A finishing turn now records its completion boundary before `turnStop`, as the architecture page described. A message sent after it runs as the next turn, and a late child report stays queued for it.
+- Fixes the hooks page saying a deny on `turnStop` fails the turn. The turn stays completed with the model's answer, which is what Peen has always done.
+- Fixes a message accepted to run after the current turn never running, and never being reported, when that turn failed instead of completing. It now runs as the next turn either way.
+- Fixes `searchExecutions` missing text inside a long value of an execution's saved context.
+- Fixes a `docker: full` worker failing at startup when the Docker socket's group does not exist in the worker image, which is the usual case for a host's `docker` group. The worker now creates that group and joins it.
+- Fixes shutdown exiting after 10 seconds while session workers were still stopping, which left them running and the database open. Peen now gives shutdown 35 seconds unless `RUNNER_SHUTDOWNTIMEOUT` is set, and the configuration page documents that variable. Peen stores values of 512 bytes or more apart from the row, and the search now looks in them too.
+- Fixes a mid-turn session event being marked delivered before the message that tells the model about it was stored. The notice stays pending until that message is stored, so a failed write no longer loses it. A notice that only records a turn ending now waits for the next turn's opening.
+- Fixes a missing image or a store validation failure ending a turn with "The provider refused the request". Only a failure of the provider call itself counts as a refusal, and the other failures are retried.
+- Fixes a child agent that ran with no tool restriction being recovered after a restart with only the four messaging tools.
+- Fixes a message a child agent's round had taken but not yet recorded being lost without an undelivered record when the child ended.
+- Fixes a failed or empty summary call, or a summary that still did not fit, failing the turn when no workflow runner is bound. It now makes room as `drop-oldest` does and logs `summary_failed`.
+- Fixes a tool that ran past `PEEN_TOOL_TIMEOUT` being reported as a Peen failure with an unknown outcome. The model now reads that it ran past its time limit, and the tool's error hooks run. The limit no longer applies to the hooks that run after the handler.
+- Fixes a failed or cancelled model round being recorded with the token usage of the whole run, and a run's cost applying the long-context price to the summed usage of all rounds.
+- Fixes a reply cut off at the output limit on the last permitted round failing the turn with the round limit error. The turn now ends with the partial reply.
+- Fixes a failed root turn restoration leaving the session busy, and a rebuilt root scope leaving the old scope's turn deadline armed.
+- Fixes a saved `ask` call with a zero, negative or unparsable `timeout` failing.
+- Fixes a wake being lost when another notice for the same session held the wake claim, and a wake that ran no turn using up the `PEEN_MAX_EVENT_WAKES_PER_HOUR` budget.
+- Fixes notices pending at turn start reaching a live client twice.
+- Fixes `sessionStart` never running when the session's first turn failed before it started.
+- Fixes a scoped rule not reaching the model when the call that claimed it was denied by a hook.
+- Fixes a request with an output schema or deadline on a runtime with no workflow runner creating a failed turn and user message before being refused.
+- Fixes error messages cutting at the first `[`, such as a bracketed path, and dropping every error after the first from a joined error.
+- Fixes the first `/mcp:` prompt message after `mcp.json` appears being refused as an unknown server until another turn refreshed the servers.
+- Fixes the `preUserMessage` hook and the turn's log scope seeing a zero request ID when the caller left it unset.
+- Fixes accepting an interrupted tool step that is not the handler phase replacing the recorded tool result with what the agent typed.
+- Fixes the file path in the text that introduces a read image being unquoted, and hook command output able to close the `<hook>` block with `</hook`.
+- Fixes MCP elicitation field names, types and choices being unbounded in the question, and a bare `NaN` or `Inf` being accepted for a number field.
+- Fixes `listMcpResources` with both `cursor` and `templatesCursor` listing nothing.
+- Fixes a `## Open work` heading, or any first line of a summary that starts with `#`, being dropped from a compaction summary. Only a title that says summary is removed.
+- Fixes a second left-out-history notice replacing the first and losing its counts and tool calls. The new notice covers both.
+- Fixes a structured output retry not showing the model the answer that was rejected.
+- Fixes the cut-off note telling the model its output limit was 0 tokens when no limit was sent.
+- Fixes a recovered panic in a workflow activity, a turn deadline or a recovered child being logged without the panic value or stack.
+- Fixes an MCP error result dropping its images without telling the model. Each dropped image now gets a "not shown" note.
+- Fixes `preCompact` and `postCompact` reporting a wrong `estimatedTokens`. Both now report the size of the request that went over the budget.
+- Fixes a failed write of an interrupted model call leaving the model run `running`.
+- Fixes tool result delivery ignoring a pause or worker shutdown.
+- Fixes a tool call with no hooks counting the whole conversation's tokens, and being refused when the count failed.
+- Fixes file recovery keeping an entry for every tool call of the transcript. It keeps only `readFile` calls.
+- Fixes a failed child launch giving the launcher no run ID while the failure notice named one.
+- Fixes child recovery reading every child model run of the session once per recovered child. It reads only that child's runs.
+- Fixes `docs/configuration.md` saying the file inventory lists a sha256 per entry. It lists none.
+- Fixes a stored document with arrays nested deeper than 32 levels being written in a form that could never be read back.
+- Fixes the daily audit log dropping the first record of a day when an expired file could not be removed, writing attributes added before a group inside the group, and following a symlink swapped in at the day's file name.
+- Fixes a cron run staying `running` after the wall clock stepped backwards while it ran.
+- Fixes a metrics summary with a very large `windowMinutes` returning no rows.
+- Fixes a `metrics.db` with a dirty migration, a version from a newer build, or a failed integrity check disabling stored metrics until deleted by hand. It is moved to `metrics.db.stale` and replaced, like a schema mismatch.
+- Fixes a workflow task claimed just before its worker stopped being left locked until its lease expired.
+- Fixes a stored `CHECK` text with no following parenthesis making the database open loop forever or panic.
+- Fixes a deferred inbox message being delivered into the running turn.
+- Fixes a malformed stored tool call blocking a turn from ending.
+- Fixes cancelling an interrupted child agent keeping the interruption's failure detail, and a cancelled subtree leaving descendant reports queued in already-cancelled inboxes.
+- Fixes a session being reported busy for a full message queue, a finished agent, pending inbox work, an unchanged agent space or a changed compaction predecessor.
+- Fixes one malformed `agent.run.question` event failing every waiting-run listing for its session.
+- Fixes the event list reporting `hasMore` on an empty page for an offset near the largest integer.
+- Fixes the control feed skipping a session's earliest rows when two commits signalled out of order, and rows left undelivered after a failed feed read. The feed reads again after 0.5 seconds, with a doubling delay, up to 5 times.
+- Fixes a streaming OpenAI or MCP client whose reader fell behind failing and cancelling its own turn. The feed catches it up from the stored rows.
+- Fixes a workspace directory listing failing with not found when an entry was removed while it was listed.
+- Fixes `peen session attach` waiting the full accumulated backoff after every drop. A reconnect starts from 500 milliseconds again, and a WebSocket handshake refused with a `4xx` status ends it with the status in the error.
+- Fixes `peen session open` reporting only a readiness timeout when the controller it started refused to start. The error quotes the controller's output, which goes to `controller.log` in the state directory.
+- Fixes `peen session list` and the status command showing only the first 50 sessions.
+- Fixes the control API never reporting ready when its listener took longer than 2 seconds to accept connections.
+- Fixes shutdown possibly starting a worker after workers were stopped. It waits for crash resume, up to 5 seconds, before it stops workers.
+- Fixes a recovered scheduled run being marked failed after one failed turn lookup while its turn still ran, and a panic in a scheduled run being logged without its type or stack.
+- Fixes the Telegram bot waiting a fixed second after every failed request. It waits the delay Telegram asked for on a rate limit, up to 1 minute.
+- Fixes `/cancel@botname` and other commands a Telegram group chat sends with the bot's name being refused, a blank answer being reported as a failed request, and `/model` with no model configured getting no reply.
+- Fixes MCP session ID completion saying the list was complete when it stopped at its 1000-session scan limit.
+- Fixes an MCP server that stops answering delaying every turn by up to twice `PEEN_MCP_START_TIMEOUT` per server. Running servers refresh in parallel with one timeout each.
+- Fixes the chunks of one streamed OpenAI completion naming different models, or none. Every chunk names the model chosen at the start.
+- Fixes a WebSocket `message.send` with a malformed `to` answering `INTERNAL_SERVER_ERROR` instead of `VALIDATION_FAILED`.
+- Fixes most REST requests being counted under the `unmatched` metric route. Each declared operation now has its own route label.
+- Fixes a `docker.io/library/<name>` image never getting its image digest recorded on the worker generation.
+- Fixes a stopped control worker leaving behind commands that ignored `SIGTERM`. The worker's whole process group is killed once the worker exits.
+- Fixes the controller keeping a descriptor and the launch document open after a control worker failed to start.
+- Fixes a stalled Docker daemon blocking a Docker worker launch forever. Cancelling the request or reaching the 30 second limit ends the attach.
+- Fixes a Docker worker whose stop failed being recorded as stopped with exit code 0. Its generation is now `failed` with the stop error.
+- Fixes one `docker: readonly` worker being able to exhaust the controller's file descriptors. Each proxy serves at most 64 connections at once and closes a connection idle for 2 minutes.
+- Fixes a worker whose hello answer could not be sent staying registered, which made every later registration of that session fail.
+- Fixes each page of a long workflow history read loading the remaining history from SQLite again.
+- Fixes a worker stop running the session's workflow worker shutdown twice and reporting its error twice.
+- Fixes a data race when a turn cancel, child agent cancel or job signal arrived while the same session's worker was launching.
+- Fixes a worker's own log record being able to name another session or generation.
+- Fixes an embedded `Runtime.Close` that failed after SQLite closed being impossible to finish by calling it again.
+- Fixes an embedded custom tool whose arguments include a property named `$ref`, or a `$ref` key inside an `enum` or `default` value, being refused.
+- Fixes `movePath` renaming the workspace root, the session's own directory, or `/`. It refuses them, as `removePath` does.
+- Fixes `writeFile`, `movePath` and `removePath` failing on an existing file larger than `PEEN_TOOL_MAX_WRITE_BYTES` that the agent had read.
+- Fixes the diff header for an added, deleted or emptied file counting four lines for the empty side. It prints `0,0`.
+- Fixes a `waitJob` timeout releasing another caller's foreground wait, which delivered the job's completion twice.
+- Fixes `removePath` walking a whole tree after it was already over `PEEN_TOOL_MAX_REMOVE_ENTRIES`, and a cancelled turn not interrupting that walk or a PDF read.
+- Fixes `runCommand` dropping the operating system's error when a command could not be started.
+- Fixes `webFetch` replacing the non-ASCII text of a page in ISO-8859-1, Windows-1252, Shift_JIS, GBK and other non-UTF-8 character sets with replacement characters. It reads the character set from the `Content-Type` header, a byte order mark, or the page's `<meta charset>`.
+- Fixes a plain file, such as a README, in a skills directory adding a warning to every turn's diagnostics.
+- Fixes `<`, `>` and `&` in the harness diagnostics block reaching the model as `<`, `>` and `&`.
+- Fixes a hook command whose output starts with `{` but is not one valid JSON object, such as a deny followed by more output, passing as no decision. It now fails the action.
+- Fixes a bracket set such as `[x/]` in a hook or rule path pattern matching `/`.
+- Fixes a question asked after the one-shot input ended waiting until the turn ended. The run now refuses it.
+- Fixes `peen exec --output-schema` in JSONL mode dropping the `turn.completed` frame from stderr, `peen exec` treating `/dev/null` as a terminal on stdin, and `peen system --output jsonl` printing debug log records on stdout before the first frame.
+- Fixes one worker using up the shared metrics label pool for every session, the active-job gauge going below zero, and a negative token count panicking the process that recorded it. Database metrics label every table of the schema instead of `unknown`, and a worker that uses up its label share logs one warning per metric kind.
+
 ## v0.54.1 (2026-11-27)
 
 The agent skill states what setup does and where data goes, and the published copy on ClawHub names an exact image and installer.

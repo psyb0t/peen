@@ -171,7 +171,8 @@ func TestEndRunningTurn(t *testing.T) {
 				ListMessagesOptions{Limit: 10, Order: PageOrderAscending})
 			require.NoError(t, err)
 			require.Len(t, messages.Items, 2)
-			assert.True(t, messages.Items[0].Incomplete)
+			assert.False(t, messages.Items[0].Incomplete,
+				"the user message arrived whole")
 
 			endMessage := messages.Items[1]
 			assert.Equal(t, models.MessageRoleSystem, endMessage.Role)
@@ -634,4 +635,82 @@ func TestTurnEndMessageSaysAKeptExecutionRanNoTool(t *testing.T) {
 			assert.NotContains(t, content, "readExecution")
 		})
 	}
+}
+
+// A turn ended without its lease marks what the model produced as cut off.
+// The user message arrived whole, as it does when FinalizeTurn ends a turn.
+func TestEndRunningTurnMarksOnlyWhatTheTurnProducedIncomplete(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store, _ := openTestStore(t)
+	session, lease := startRunningTurn(ctx, t, store)
+	require.NoError(t, store.AppendCheckpoint(ctx, lease, []MessageInput{
+		{Role: models.MessageRoleAssistant, Content: "partial answer"},
+		{Role: models.MessageRoleTool, ToolCallID: "call", Content: "ok"},
+	}, nil))
+
+	_, err := store.EndRunningTurn(ctx, session.ID, lease.TurnID,
+		FailedTurnEnd(turnEndTestError))
+	require.NoError(t, err)
+
+	messages, err := store.ListMessages(ctx, session.ID,
+		ListMessagesOptions{Limit: 10, Order: PageOrderAscending})
+	require.NoError(t, err)
+	require.Len(t, messages.Items, 4)
+
+	incomplete := map[models.MessageRole]bool{}
+	for _, message := range messages.Items {
+		incomplete[message.Role] = message.Incomplete
+	}
+
+	assert.Equal(t, map[models.MessageRole]bool{
+		models.MessageRoleUser:      false,
+		models.MessageRoleAssistant: true,
+		models.MessageRoleTool:      true,
+		models.MessageRoleSystem:    false,
+	}, incomplete)
+}
+
+// The tool calls only enrich the end notice. A stored value that is not an
+// array of calls must not stop the turn from ending.
+func TestEndRunningTurnSurvivesUndecodableToolCalls(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store, _ := openTestStore(t)
+	session, lease := startRunningTurn(ctx, t, store)
+	require.NoError(t, store.AppendCheckpoint(ctx, lease, []MessageInput{{
+		Role: models.MessageRoleAssistant, ToolCallsJSON: `{"not":"a list"}`,
+	}}, nil))
+
+	ended, err := store.EndRunningTurn(ctx, session.ID, lease.TurnID,
+		FailedTurnEnd(turnEndTestError))
+	require.NoError(t, err)
+	assert.True(t, ended)
+
+	notices := sessionNotices(ctx, t, store, session.ID)
+	require.Len(t, notices, 1)
+
+	var data TurnEndNotice
+	require.NoError(t, json.Unmarshal([]byte(notices[0].DataJSON), &data))
+	assert.Empty(t, data.ToolCalls)
+	assert.Equal(t, turnEndTestMessage, data.Message)
+}
+
+// A completed turn has no notice, so ending it reads none of the turn's
+// messages, and a malformed stored value in them cannot matter.
+func TestFinalizeCompletedTurnIgnoresUndecodableToolCalls(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store, _ := openTestStore(t)
+	_, lease := startRunningTurn(ctx, t, store)
+	require.NoError(t, store.AppendCheckpoint(ctx, lease, []MessageInput{{
+		Role: models.MessageRoleAssistant, ToolCallsJSON: `"scalar"`,
+	}}, nil))
+
+	require.NoError(t, store.FinalizeTurn(ctx, lease, FinalizeTurnInput{
+		State: models.TurnStateCompleted,
+	}))
 }

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
@@ -72,8 +73,16 @@ type FeedPump struct {
 type feedPumpSession struct {
 	lastPublished int64
 	initialized   bool
-	running       bool
-	dirty         bool
+
+	// settled is set once the session's first page has been read. Until then
+	// an earlier signal still lowers the cursor.
+	settled bool
+
+	running bool
+	dirty   bool
+
+	// retries counts consecutive failed reads. A successful read resets it.
+	retries int
 }
 
 // admissionKey names one message: the session it was sent to and its request.
@@ -154,9 +163,12 @@ func (p *FeedPump) WatchAdmission(
 // commit, strictly after the writing transaction returned nil.
 //
 // The first signal a session receives sets its cursor to first-1, so a
-// controller that starts with history already stored reads only new rows.
-// Admission release must never wait on a client being able to watch, so
-// Signal reads whether or not a sink is registered.
+// controller that starts with history already stored reads only new rows. The
+// store signals after its transaction returns, so two commits can signal in
+// the opposite order. Until the session's first page has been read, the
+// lowest first-1 any signal named is the cursor, so the earlier commit's rows
+// are not skipped. Admission release must never wait on a client being able
+// to watch, so Signal reads whether or not a sink is registered.
 func (p *FeedPump) Signal(sessionID uuid.UUID, first int64) {
 	p.stateMutex.Lock()
 
@@ -166,9 +178,12 @@ func (p *FeedPump) Signal(sessionID uuid.UUID, first int64) {
 		p.sessions[sessionID] = state
 	}
 
-	if !state.initialized {
+	switch {
+	case !state.initialized:
 		state.initialized = true
 		state.lastPublished = first - 1
+	case !state.settled:
+		state.lastPublished = min(state.lastPublished, first-1)
 	}
 
 	if state.running {
@@ -229,9 +244,27 @@ func (p *FeedPump) runOnce(
 	if err != nil {
 		p.logReadFailure(ctx, err, cursor)
 		p.markStopped(state)
+		//nolint:contextcheck // The retry runs on the pump's own context.
+		p.scheduleRetry(sessionID, state)
 
 		return false
 	}
+
+	p.stateMutex.Lock()
+
+	// A signal that named an earlier row lowered the cursor while this page
+	// was being read. The page starts too late, so it is dropped and read
+	// again from the lower cursor. Nothing was delivered yet, so no row is
+	// delivered twice.
+	if state.lastPublished != cursor {
+		p.stateMutex.Unlock()
+
+		return true
+	}
+
+	state.settled = true
+	state.retries = 0
+	p.stateMutex.Unlock()
 
 	p.deliver(ctx, sessionID, page.Items)
 
@@ -274,6 +307,49 @@ func (p *FeedPump) logReadFailure(
 	}
 
 	logger.Error("feed pump read failed", "err", wrapped, "cursor", cursor)
+}
+
+// scheduleRetry starts the session's pump again after a failed read, so rows
+// that were the last a session committed for a while are not left undelivered
+// until its next commit. The delay doubles from feedPumpRetryDelay, and after
+// feedPumpMaxRetries consecutive failures the pump waits for the next signal.
+// A pump that is stopping retries nothing.
+func (p *FeedPump) scheduleRetry(
+	sessionID uuid.UUID,
+	state *feedPumpSession,
+) {
+	if p.ctx.Err() != nil {
+		return
+	}
+
+	p.stateMutex.Lock()
+	attempt := state.retries
+	state.retries++
+	p.stateMutex.Unlock()
+
+	if attempt >= feedPumpMaxRetries {
+		return
+	}
+
+	time.AfterFunc(feedPumpRetryDelay<<attempt, func() {
+		if p.ctx.Err() != nil {
+			return
+		}
+
+		p.stateMutex.Lock()
+
+		if state.running {
+			state.dirty = true
+			p.stateMutex.Unlock()
+
+			return
+		}
+
+		state.running = true
+		p.stateMutex.Unlock()
+
+		p.run(sessionID, state)
+	})
 }
 
 // markStopped records that no goroutine is running for state's session, so

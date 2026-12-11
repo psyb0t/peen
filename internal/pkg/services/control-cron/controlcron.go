@@ -27,8 +27,19 @@ func (*ControlCron) Dependencies() []string {
 	return []string{control.CoreServiceName}
 }
 
+// Run dispatches scheduled jobs until the context ends. The controller that
+// `peen exec` starts for one turn runs no schedule, so in that process Run
+// only waits for its context.
 func (s *ControlCron) Run(ctx context.Context) error {
-	core, err := s.handoff.Await(ctx)
+	if control.SharedInProcessEndpoint().Listener() != nil {
+		<-ctx.Done()
+
+		return nil
+	}
+
+	core, release, err := s.handoff.Acquire(ctx)
+	defer release()
+
 	if err != nil {
 		return ctxerrors.Wrap(err, "await cron control core")
 	}

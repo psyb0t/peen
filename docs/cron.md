@@ -6,7 +6,7 @@ nav_order: 13
 
 # Scheduled turns
 
-Set `PEEN_CRON=true` and write `PEEN_CONFIG_DIR/.agents/cron.yaml`. Peen reads this operator file once at startup. With cron off, it ignores the file. A missing file or an empty `jobs` list schedules nothing. An invalid job stops startup and names the job and field. Restart Peen after editing it.
+Set `PEEN_CRON=true` and write `PEEN_CONFIG_DIR/.agents/cron.yaml`. Peen reads this operator file once at startup. With cron off, it ignores the file. A missing file or an empty `jobs` list schedules nothing. An invalid job stops startup and names the job and field. Restart Peen after editing it. Jobs run only in a running controller. The short-lived controller `peen exec` starts for one turn runs none.
 
 ```yaml
 jobs:

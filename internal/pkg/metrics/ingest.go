@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 )
 
 const (
@@ -23,11 +25,17 @@ const (
 	// DropReasonStoreWrite marks observations a metrics.db write lost.
 	DropReasonStoreWrite = "storeWrite"
 
-	// maxLabelBytes and maxLabelValues keep a worker from growing the
+	// maxLabelBytes and maxLabelSets keep a worker from growing the
 	// controller's series set. A worker runs agent-chosen code, so its labels
-	// are untrusted.
-	maxLabelBytes  = 128
-	maxLabelValues = 256
+	// are untrusted. The cap counts whole label sets, because every distinct
+	// combination of name, stage and function is its own series.
+	maxLabelBytes = 128
+	maxLabelSets  = 256
+
+	// maxWorkerLabelSets is how many distinct label sets per kind one
+	// connection may take from the shared pool, so a single worker cannot use
+	// up the sets every other session needs.
+	maxWorkerLabelSets = 64
 
 	overflowLabel = "other"
 
@@ -44,42 +52,70 @@ type WorkerReport struct {
 	Dropped      int64         `json:"dropped,omitempty"`
 }
 
-// labelGuard caps how many distinct values a worker-supplied label can take.
-type labelGuard struct {
-	mutex sync.Mutex
-	seen  map[ObservationKind]map[string]struct{}
+// labelSet is the worker-supplied labels of one observation.
+type labelSet struct {
+	name     string
+	stage    string
+	function string
 }
 
-func (g *labelGuard) admit(kind ObservationKind, value string) string {
+// overflowLabelSet replaces every label of a set past the cap, so all
+// overflow lands on one series per kind.
+func overflowLabelSet() labelSet {
+	return labelSet{
+		name:     overflowLabel,
+		stage:    overflowLabel,
+		function: overflowLabel,
+	}
+}
+
+// labelGuard caps how many distinct label sets a worker can report for one
+// observation kind.
+type labelGuard struct {
+	mutex sync.Mutex
+	seen  map[ObservationKind]map[labelSet]struct{}
+}
+
+func boundedLabel(value string) string {
 	value = strings.ToValidUTF8(value, "")
 	if len(value) > maxLabelBytes {
 		value = strings.ToValidUTF8(value[:maxLabelBytes], "")
+	}
+
+	return value
+}
+
+func (g *labelGuard) admit(kind ObservationKind, labels labelSet) labelSet {
+	labels = labelSet{
+		name:     boundedLabel(labels.name),
+		stage:    boundedLabel(labels.stage),
+		function: boundedLabel(labels.function),
 	}
 
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
 
 	if g.seen == nil {
-		g.seen = map[ObservationKind]map[string]struct{}{}
+		g.seen = map[ObservationKind]map[labelSet]struct{}{}
 	}
 
-	values := g.seen[kind]
-	if values == nil {
-		values = map[string]struct{}{}
-		g.seen[kind] = values
+	sets := g.seen[kind]
+	if sets == nil {
+		sets = map[labelSet]struct{}{}
+		g.seen[kind] = sets
 	}
 
-	if _, known := values[value]; known {
-		return value
+	if _, known := sets[labels]; known {
+		return labels
 	}
 
-	if len(values) >= maxLabelValues {
-		return overflowLabel
+	if len(sets) >= maxLabelSets {
+		return overflowLabelSet()
 	}
 
-	values[value] = struct{}{}
+	sets[labels] = struct{}{}
 
-	return value
+	return labels
 }
 
 // WorkerIngest takes one connected worker's reports. It stamps each
@@ -94,6 +130,11 @@ type WorkerIngest struct {
 	mutex      sync.Mutex
 	activeJobs int64
 	closed     bool
+
+	// labelBudget is the label sets this connection has taken, per kind, and
+	// budgetLogged the kinds whose overflow was already logged.
+	labelBudget  map[ObservationKind]map[labelSet]struct{}
+	budgetLogged map[ObservationKind]struct{}
 }
 
 // NewWorkerIngest binds reports to one authenticated worker generation.
@@ -110,7 +151,10 @@ func (m *Metrics) NewWorkerIngest(
 
 // Ingest records one report. A report over the size limit is refused whole,
 // and an observation of a kind a worker may not report is skipped.
-func (i *WorkerIngest) Ingest(report WorkerReport) error {
+func (i *WorkerIngest) Ingest(
+	ctx context.Context,
+	report WorkerReport,
+) error {
 	if i == nil || i.metrics == nil {
 		return nil
 	}
@@ -126,13 +170,25 @@ func (i *WorkerIngest) Ingest(report WorkerReport) error {
 
 	i.metrics.ObservationsDropped(DropReasonWorkerBuffer, report.Dropped)
 
+	// The mutex covers the gauge change and the record together, so Close
+	// cannot run between them and leave a change nothing undoes.
+	i.mutex.Lock()
+	defer i.mutex.Unlock()
+
+	if i.closed {
+		return nil
+	}
+
 	for _, observation := range report.Observations {
 		if !workerReportable(observation.Kind) {
 			continue
 		}
 
-		i.trackJob(observation.Kind)
-		i.metrics.Record(i.sanitized(observation))
+		if !i.acceptJob(observation.Kind) {
+			continue
+		}
+
+		i.metrics.Record(i.sanitized(ctx, observation))
 	}
 
 	return nil
@@ -157,22 +213,95 @@ func (i *WorkerIngest) Close() {
 	i.activeJobs = 0
 }
 
-func (i *WorkerIngest) trackJob(kind ObservationKind) {
-	i.mutex.Lock()
-	defer i.mutex.Unlock()
-
+// acceptJob counts a job lifecycle observation and reports whether to record
+// it. A job that ends without a matching start is refused, so a worker cannot
+// push the active-job gauge below the jobs it started. The caller holds
+// i.mutex.
+func (i *WorkerIngest) acceptJob(kind ObservationKind) bool {
 	//nolint:exhaustive // Only job lifecycle kinds move the count.
 	switch kind {
 	case KindJobStarted:
 		i.activeJobs++
 	case KindJob:
+		if i.activeJobs == 0 {
+			return false
+		}
+
 		i.activeJobs--
 	default:
 	}
+
+	return true
 }
 
-func (i *WorkerIngest) sanitized(observation Observation) Observation {
-	guard := &i.metrics.labelGuard
+// admitLabels applies this connection's label budget before the shared pool.
+// A set past the budget is rewritten to the overflow set. The caller holds
+// i.mutex.
+func (i *WorkerIngest) admitLabels(
+	ctx context.Context,
+	kind ObservationKind,
+	labels labelSet,
+) labelSet {
+	labels = labelSet{
+		name:     boundedLabel(labels.name),
+		stage:    boundedLabel(labels.stage),
+		function: boundedLabel(labels.function),
+	}
+
+	if i.labelBudget == nil {
+		i.labelBudget = map[ObservationKind]map[labelSet]struct{}{}
+	}
+
+	taken := i.labelBudget[kind]
+	if taken == nil {
+		taken = map[labelSet]struct{}{}
+		i.labelBudget[kind] = taken
+	}
+
+	if _, known := taken[labels]; !known {
+		if len(taken) >= maxWorkerLabelSets {
+			i.logBudgetExhausted(ctx, kind)
+
+			return overflowLabelSet()
+		}
+
+		taken[labels] = struct{}{}
+	}
+
+	return i.metrics.labelGuard.admit(kind, labels)
+}
+
+// logBudgetExhausted warns once per kind that this connection used its label
+// budget, so an operator can see why its new labels are folded. The caller
+// holds i.mutex.
+func (i *WorkerIngest) logBudgetExhausted(
+	ctx context.Context,
+	kind ObservationKind,
+) {
+	if _, logged := i.budgetLogged[kind]; logged {
+		return
+	}
+
+	if i.budgetLogged == nil {
+		i.budgetLogged = map[ObservationKind]struct{}{}
+	}
+
+	i.budgetLogged[kind] = struct{}{}
+
+	ctxscope.GetLogger(ctx).Warn(
+		"worker label budget exhausted, further new labels are folded",
+		"reason", "label_budget_exhausted",
+		"kind", string(kind),
+		"session_id", i.sessionID,
+		"worker_generation_id", i.generationID,
+		"limit", maxWorkerLabelSets,
+	)
+}
+
+func (i *WorkerIngest) sanitized(
+	ctx context.Context,
+	observation Observation,
+) Observation {
 	kind := observation.Kind
 
 	observation.SessionID = i.sessionID
@@ -180,11 +309,23 @@ func (i *WorkerIngest) sanitized(observation Observation) Observation {
 	observation.TurnID = validUUID(observation.TurnID)
 	observation.AgentRunID = validUUID(observation.AgentRunID)
 	observation.At = boundedTime(observation.At)
-	observation.Name = guard.admit(kind, observation.Name)
-	observation.Stage = guard.admit(kind, observation.Stage)
-	observation.Function = guard.admit(kind, observation.Function)
+	labels := i.admitLabels(ctx, kind, labelSet{
+		name:     observation.Name,
+		stage:    observation.Stage,
+		function: observation.Function,
+	})
+	observation.Name = labels.name
+	observation.Stage = labels.stage
+	observation.Function = labels.function
 	observation.Outcome = boundedOutcome(kind, observation.Outcome)
 
+	return nonNegative(observation)
+}
+
+// nonNegative clamps every count and duration of an observation to zero. A
+// Prometheus counter panics on a negative add, so Record applies it to every
+// observation, whoever recorded it.
+func nonNegative(observation Observation) Observation {
 	observation.DurationMS = max(observation.DurationMS, 0)
 	observation.FirstTokenMS = max(observation.FirstTokenMS, 0)
 	observation.InputTokens = max(observation.InputTokens, 0)

@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,9 +21,10 @@ import (
 // an attempt to exhaust the reader rather than real work.
 const maxFrameBytes = 32 << 20
 
-// errFrameTooLarge marks a frame Send refused before writing any of it. The
-// stream is still intact, so the caller can report the failure on that one
-// call instead of closing the connection.
+// errFrameTooLarge marks a frame over maxFrameBytes. Send refuses one before
+// writing any of it, so the stream is still intact and the caller can report
+// the failure on that one call. Receive closes the connection on one, because
+// the stream is no longer at a frame boundary.
 var errFrameTooLarge = ctxerrors.Wrap(commerr.ErrValidationFailed,
 	"protocol frame exceeds the limit")
 
@@ -100,20 +102,14 @@ func (c *Conn) Send(frame Frame) error {
 
 // Receive reads exactly one frame. Registration uses it directly, before the
 // read loop starts.
+//
+// A frame over maxFrameBytes closes the connection: the stream is no longer
+// at a frame boundary, and reading on to find one would buffer whatever the
+// peer keeps sending.
 func (c *Conn) Receive() (Frame, error) {
-	line, err := c.reader.ReadBytes('\n')
+	line, err := c.readLine()
 	if err != nil {
-		if len(line) == 0 {
-			return Frame{}, ctxerrors.Wrap(err, "read protocol frame")
-		}
-	}
-
-	if len(line) > maxFrameBytes {
-		return Frame{}, ctxerrors.Wrapf(
-			commerr.ErrValidationFailed,
-			"protocol frame of %d bytes exceeds the limit",
-			len(line),
-		)
+		return Frame{}, err
 	}
 
 	frame := Frame{}
@@ -122,6 +118,63 @@ func (c *Conn) Receive() (Frame, error) {
 	}
 
 	return frame, nil
+}
+
+// readLine reads one newline-terminated frame without its newline, holding at
+// most maxFrameBytes of it. The limit counts the frame alone, the same bytes
+// Send measures, and it is checked against whatever has arrived, so a peer
+// that stops one byte past it is refused at once. An unterminated tail before
+// the end of the stream is still returned, so a peer that closes after its
+// last frame loses nothing.
+func (c *Conn) readLine() ([]byte, error) {
+	var line []byte
+
+	for {
+		if _, err := c.reader.Peek(1); err != nil {
+			if len(line) > 0 {
+				return line, nil
+			}
+
+			return nil, ctxerrors.Wrap(err, "read protocol frame")
+		}
+
+		arrived, err := c.reader.Peek(c.reader.Buffered())
+		if err != nil {
+			return nil, ctxerrors.Wrap(err, "read buffered protocol frame")
+		}
+
+		before, _, ok := bytes.Cut(arrived, []byte{'\n'})
+
+		part := arrived
+		if ok {
+			part = before
+		}
+
+		if len(line)+len(part) > maxFrameBytes {
+			c.Close()
+
+			return nil, ctxerrors.Wrapf(
+				errFrameTooLarge,
+				"inbound frame passed %d bytes",
+				maxFrameBytes,
+			)
+		}
+
+		line = append(line, part...)
+
+		consumed := len(part)
+		if ok {
+			consumed++
+		}
+
+		if _, err := c.reader.Discard(consumed); err != nil {
+			return nil, ctxerrors.Wrap(err, "consume protocol frame")
+		}
+
+		if ok {
+			return line, nil
+		}
+	}
 }
 
 // Call issues one request and waits for its answer.

@@ -188,14 +188,16 @@ func finishDatabaseMetric(
 
 		elapsed := time.Since(started.startedAt)
 		if elapsed > sqliteSlowOperationThreshold {
+			stats := operationPool(database, sqlDB).Stats()
+
 			ctxscope.GetLogger(database.Statement.Context).Debug(
 				"sqlite operation slow",
 				"database", fileName,
 				"operation", started.operation,
 				"table", database.Statement.Table,
 				"duration", elapsed,
-				"pool_wait_count", sqlDB.Stats().WaitCount,
-				"pool_wait_duration", sqlDB.Stats().WaitDuration,
+				"pool_wait_count", stats.WaitCount,
+				"pool_wait_duration", stats.WaitDuration,
 			)
 		}
 
@@ -211,4 +213,15 @@ func finishDatabaseMetric(
 		)
 		collector.DatabasePool(sqlDB.Stats())
 	}
+}
+
+// operationPool returns the pool the operation ran on: the reader pool for a
+// read, the writer for everything else. A statement inside a transaction or on
+// a pinned connection has no pool of its own, so the writer stands for it.
+func operationPool(database *gorm.DB, writer *sql.DB) *sql.DB {
+	if pool, ok := database.Statement.ConnPool.(*sql.DB); ok && pool != nil {
+		return pool
+	}
+
+	return writer
 }

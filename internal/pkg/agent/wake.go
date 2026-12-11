@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +39,10 @@ type wakeLimiter struct {
 
 	mutex sync.Mutex
 	seen  map[uuid.UUID][]time.Time
+	// nextSweep is when sessions whose wakes all left the window are next
+	// dropped from seen, so a session that woke once does not stay for the
+	// life of the process.
+	nextSweep time.Time
 	// inFlight marks a session whose wake turn has been decided but not yet
 	// finished. Two wake decisions can race, a published event and the idle
 	// re-check after a turn, and both would see the session idle before
@@ -132,15 +137,9 @@ func (w *wakeLimiter) allow(sessionID uuid.UUID, now time.Time) bool {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
-	cutoff := now.Add(-wakeWindow)
-	kept := make([]time.Time, 0, len(w.seen[sessionID]))
+	w.sweep(now)
 
-	for _, at := range w.seen[sessionID] {
-		if at.After(cutoff) {
-			kept = append(kept, at)
-		}
-	}
-
+	kept := w.inWindow(sessionID, now)
 	if len(kept) >= w.limit {
 		w.seen[sessionID] = kept
 
@@ -150,6 +149,66 @@ func (w *wakeLimiter) allow(sessionID uuid.UUID, now time.Time) bool {
 	w.seen[sessionID] = append(kept, now)
 
 	return true
+}
+
+// refund gives back the slot allow recorded at when, for a wake that ran no
+// turn.
+func (w *wakeLimiter) refund(sessionID uuid.UUID, when time.Time) {
+	if w.limit <= 0 {
+		return
+	}
+
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	kept := slices.DeleteFunc(
+		slices.Clone(w.seen[sessionID]),
+		func(at time.Time) bool { return at.Equal(when) },
+	)
+	if len(kept) == len(w.seen[sessionID]) {
+		return
+	}
+
+	if len(kept) == 0 {
+		delete(w.seen, sessionID)
+
+		return
+	}
+
+	w.seen[sessionID] = kept
+}
+
+// inWindow returns the wakes of sessionID that are still inside the window.
+func (w *wakeLimiter) inWindow(
+	sessionID uuid.UUID,
+	now time.Time,
+) []time.Time {
+	cutoff := now.Add(-wakeWindow)
+	kept := make([]time.Time, 0, len(w.seen[sessionID]))
+
+	for _, at := range w.seen[sessionID] {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+
+	return kept
+}
+
+// sweep drops every session whose wakes all left the window. It runs at most
+// once per window.
+func (w *wakeLimiter) sweep(now time.Time) {
+	if now.Before(w.nextSweep) {
+		return
+	}
+
+	w.nextSweep = now.Add(wakeWindow)
+
+	for sessionID := range w.seen {
+		if len(w.inWindow(sessionID, now)) == 0 {
+			delete(w.seen, sessionID)
+		}
+	}
 }
 
 // PublishEvent records an event for one existing session. When the event asks
@@ -242,8 +301,11 @@ func (r *Runtime) considerWake(ctx context.Context, notice events.Notice) bool {
 
 	// The claim comes first, so a second decision for this session sees it
 	// even before the first wake turn takes its lease. The event stays
-	// pending, and the claiming turn delivers it.
+	// pending, and the claiming turn delivers it. When the claim holder
+	// starts no turn, its release runs the re-check this decision asks for.
 	if !r.wakes.claim(notice.SessionID) {
+		r.wakes.deferRecheck(notice.SessionID)
+
 		logger.Debug(
 			"event wake degraded to queued delivery",
 			"reason", reasonSessionBusy,
@@ -256,19 +318,40 @@ func (r *Runtime) considerWake(ctx context.Context, notice events.Notice) bool {
 	started := false
 
 	defer func() {
-		if !started {
-			r.wakes.release(notice.SessionID)
+		if started {
+			return
+		}
+
+		if r.wakes.release(notice.SessionID) {
+			r.recheckAfterLostClaim(ctx, notice.SessionID)
 		}
 	}()
 
-	handler, wake := r.wakeHandlerFor(ctx, notice)
+	wokenAt := time.Now()
+
+	handler, wake := r.wakeHandlerFor(ctx, notice, wokenAt)
 	if !wake {
 		return false
 	}
 
-	started = r.startWakeTurn(ctx, notice, handler)
+	started = r.startWakeTurn(ctx, notice, handler, wokenAt)
 
 	return started
+}
+
+// recheckAfterLostClaim looks at the pending notices again, because another
+// wake decision lost the claim this one held and started no turn.
+func (r *Runtime) recheckAfterLostClaim(
+	ctx context.Context,
+	sessionID uuid.UUID,
+) {
+	detached, finish, err := r.BeginOperation(context.WithoutCancel(ctx))
+	if err != nil {
+		return
+	}
+	defer finish()
+
+	r.recheckIdleWake(detached, sessionID)
 }
 
 // wakeHandlerFor returns the handler of a notice that should start a turn now,
@@ -276,6 +359,7 @@ func (r *Runtime) considerWake(ctx context.Context, notice events.Notice) bool {
 func (r *Runtime) wakeHandlerFor(
 	ctx context.Context,
 	notice events.Notice,
+	wokenAt time.Time,
 ) (harness.EventHandler, bool) {
 	logger := runtimecontext.Logger(ctx)
 
@@ -323,7 +407,7 @@ func (r *Runtime) wakeHandlerFor(
 		return harness.EventHandler{}, false
 	}
 
-	if !r.wakes.allow(notice.SessionID, time.Now()) {
+	if !r.wakes.allow(notice.SessionID, wokenAt) {
 		logger.Warn(
 			"event wake degraded to queued delivery",
 			"reason", reasonWakeLimit,
@@ -440,11 +524,14 @@ func (r *Runtime) startWakeTurn(
 	ctx context.Context,
 	notice events.Notice,
 	handler harness.EventHandler,
+	wokenAt time.Time,
 ) bool {
 	sessionID := notice.SessionID
 
 	detached, finish, err := r.BeginOperation(context.WithoutCancel(ctx))
 	if err != nil {
+		r.wakes.refund(sessionID, wokenAt)
+
 		return false
 	}
 
@@ -468,19 +555,23 @@ func (r *Runtime) startWakeTurn(
 			}
 		}()
 
-		runWakeHandler(detached, runner, notice, handler)
+		runWakeHandler(detached, runner, notice, handler, func() {
+			r.wakes.refund(sessionID, wokenAt)
+		})
 	}()
 
 	return true
 }
 
 // runWakeHandler sends the handler's instruction to runner as a message and
-// logs the outcome.
+// logs the outcome. refund runs when no turn ran, so the wake does not count
+// against the session's rate bound.
 func runWakeHandler(
 	ctx context.Context,
 	runner WakeRunner,
 	notice events.Notice,
 	handler harness.EventHandler,
+	refund func(),
 ) {
 	logger := runtimecontext.Logger(ctx)
 	sessionID := notice.SessionID
@@ -499,6 +590,7 @@ func runWakeHandler(
 			"session_id", sessionID.String(),
 			"err", err,
 		)
+		refund()
 
 		return
 	}
@@ -519,6 +611,7 @@ func runWakeHandler(
 				"session_id", sessionID.String(),
 				"reason", reasonSessionBusy,
 			)
+			refund()
 
 			return
 		}

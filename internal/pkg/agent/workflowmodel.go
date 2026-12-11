@@ -19,10 +19,27 @@ const (
 	maxOutputLimitContinuations = 3
 
 	outputLimitNoteFormat = "Your last reply stopped at the output limit " +
-		"of %d tokens, reasoning included, before you finished. Continue " +
-		"from where it stopped. Reason more briefly, and split long output, " +
-		"such as a large file, across several smaller tool calls."
+		"of %d tokens, reasoning included, before you finished. " +
+		outputLimitNoteAdvice
+	// outputLimitUnknownNote is the note when no limit was sent, so the
+	// provider's own limit cut the reply and its size is not known.
+	outputLimitUnknownNote = "Your last reply stopped at the output " +
+		"limit, reasoning included, before you finished. " +
+		outputLimitNoteAdvice
+	outputLimitNoteAdvice = "Continue from where it stopped. Reason more " +
+		"briefly, and split long output, such as a large file, across " +
+		"several smaller tool calls."
 )
+
+// outputLimitNote tells the model its reply was cut at the output limit. A
+// reserve of zero sent no limit, so the note names none.
+func outputLimitNote(reserveTokens int) string {
+	if reserveTokens <= 0 {
+		return outputLimitUnknownNote
+	}
+
+	return fmt.Sprintf(outputLimitNoteFormat, reserveTokens)
+}
 
 type workflowToolDefinition struct {
 	Name            string          `json:"name"`
@@ -69,6 +86,10 @@ type workflowConversation struct {
 	// historyDropped is set when one model request left out old history to
 	// fit the budget. It lives for that request only and is never saved.
 	historyDropped *bool
+
+	// finalRound is set when the round being run is the last one the
+	// execution may use. It lives for that round only and is never saved.
+	finalRound bool
 }
 
 // reasoning returns the reasoning of every round so far, in order.
@@ -148,6 +169,12 @@ func decodeWorkflowConversation(
 	return conversation, nil
 }
 
+// isFinalWorkflowRound reports whether no round is left after this one.
+func isFinalWorkflowRound(input workflowRoundInput) bool {
+	return input.Execution.MaxRounds > 0 &&
+		input.Round >= input.Execution.MaxRounds-1
+}
+
 func workflowModelRequestWith(
 	models ModelResolver,
 	input workflowRoundInput,
@@ -184,6 +211,7 @@ func workflowModelRequestWith(
 		}
 	}
 
+	conversation.finalRound = isFinalWorkflowRound(input)
 	addRoundBudgetNote(history, input.Round, input.Execution.MaxRounds)
 	markCacheBreakpoints(history)
 
@@ -271,7 +299,8 @@ func runWorkflowModelResponse(
 ) (*elelem.Response, error) {
 	response, err := request.Run(ctx)
 	if err != nil {
-		return response, ctxerrors.Wrap(err, "run workflow model")
+		return response, ctxerrors.Wrap(markProviderCall(err),
+			"run workflow model")
 	}
 
 	return response, nil
@@ -317,14 +346,15 @@ func workflowModelResult(
 // at the output limit without a tool call. Ended there, the turn would finish
 // on a half-written answer, often one cut off while still reasoning. A system
 // note says the reply was cut and asks for a shorter continuation. After
-// maxOutputLimitContinuations such rounds the turn ends as it is, so a model
-// that keeps hitting the limit cannot loop.
+// maxOutputLimitContinuations such rounds, or on the last round the execution
+// may use, the turn ends as it is, so a model that keeps hitting the limit
+// cannot loop.
 func continueCutOffReply(
 	conversation *workflowConversation,
 	response *elelem.Response,
 ) bool {
 	if response.FinishReason != elelem.FinishReasonLength ||
-		len(response.ToolCalls) > 0 ||
+		len(response.ToolCalls) > 0 || conversation.finalRound ||
 		conversation.CutOffRounds >= maxOutputLimitContinuations {
 		return false
 	}
@@ -332,7 +362,7 @@ func continueCutOffReply(
 	conversation.CutOffRounds++
 	conversation.Messages = append(conversation.Messages, elelem.Message{
 		Role: elelem.RoleSystem,
-		Content: elelem.Text(fmt.Sprintf(outputLimitNoteFormat,
+		Content: elelem.Text(outputLimitNote(
 			conversation.OutputReserveTokens)),
 		Origin: elelem.MessageOriginTurn,
 	})

@@ -420,7 +420,8 @@ func validateHookMatch(match HookMatch) error {
 
 		if condition.Regex != "" {
 			if _, err := regexp.Compile(condition.Regex); err != nil {
-				return ctxerrors.Wrap(err, "compile input matcher regex")
+				return ctxerrors.Wrap(errors.Join(ErrInvalidHook, err),
+					"compile input matcher regex")
 			}
 		}
 	}

@@ -31,9 +31,17 @@ const (
 
 	// droppedHistoryLead opens the notice that names what a request left
 	// out. It also marks an earlier notice, which a new one replaces.
-	droppedHistoryLead   = `<note kind="historyOmitted">`
-	droppedHistoryFormat = droppedHistoryLead + "Earlier messages were left out to fit the context: %d of the model's earlier replies and tool results and %d older messages. The stored transcript still holds them.%s Call a tool again if you need one of its results.</note>" //nolint:lll // One model-facing line.
-	droppedCallsFormat   = " The tool calls left out were: %s."
+	droppedHistoryLead = `<note kind="historyOmitted">`
+	// droppedHistoryCountsFormat is read back by leftOutHistory.carry, so
+	// the counts of an earlier notice survive the next one.
+	droppedHistoryCountsFormat = "Earlier messages were left out to fit the context: %d of the model's earlier replies and tool results and %d older messages." //nolint:lll // One model-facing line.
+
+	droppedHistoryFormat = droppedHistoryLead + droppedHistoryCountsFormat + " The stored transcript still holds them.%s" + droppedHistoryTail //nolint:lll // One model-facing line.
+
+	droppedHistoryTail = " Call a tool again if you need one of its results.</note>" //nolint:lll // One model-facing line.
+
+	droppedCallsLead     = " The tool calls left out were: "
+	droppedCallsFormat   = droppedCallsLead + "%s."
 	droppedCallSeparator = "; "
 	droppedCallsMore     = "and %d more"
 
@@ -801,8 +809,8 @@ func withoutHistory(
 
 	notice := elelem.Message{
 		Role: elelem.RoleSystem,
-		Content: elelem.Text(droppedHistoryNotice(left.rounds, left.older,
-			left.calls)),
+		Content: elelem.Text(droppedHistoryNoticeWithHidden(left.rounds,
+			left.older, left.calls, left.hidden)),
 		Origin: elelem.MessageOriginTurn,
 	}
 
@@ -827,10 +835,13 @@ type leftOutHistory struct {
 	rounds int
 	older  int
 	calls  []string
+	// hidden counts calls an earlier notice already summarized as "and N
+	// more".
+	hidden int
 }
 
 // add records one removed message at position in the kept messages. An
-// earlier notice only moves where the new one goes.
+// earlier notice moves where the new one goes and hands over its counts.
 func (l *leftOutHistory) add(
 	message elelem.Message,
 	position int,
@@ -841,6 +852,8 @@ func (l *leftOutHistory) add(
 	}
 
 	if !isChosen {
+		l.carry(message.Text())
+
 		return
 	}
 
@@ -851,6 +864,49 @@ func (l *leftOutHistory) add(
 	case elelem.RoleTool:
 	default:
 		l.older++
+	}
+}
+
+// carry adds the counts and the named calls of an earlier notice, so the new
+// notice still covers what that one reported. Text that is not a notice of
+// this format adds nothing.
+func (l *leftOutHistory) carry(text string) {
+	body, found := strings.CutPrefix(text, droppedHistoryLead)
+	if !found {
+		return
+	}
+
+	var rounds, older int
+
+	if _, err := fmt.Sscanf(body, droppedHistoryCountsFormat, &rounds,
+		&older); err != nil {
+		return
+	}
+
+	l.rounds += rounds
+	l.older += older
+
+	_, listed, found := strings.Cut(body, droppedCallsLead)
+	if !found {
+		return
+	}
+
+	listed, found = strings.CutSuffix(listed, droppedHistoryTail)
+	if !found {
+		return
+	}
+
+	for call := range strings.SplitSeq(strings.TrimSuffix(listed, "."),
+		droppedCallSeparator) {
+		var more int
+
+		if _, err := fmt.Sscanf(call, droppedCallsMore, &more); err == nil {
+			l.hidden += more
+
+			continue
+		}
+
+		l.calls = append(l.calls, call)
 	}
 }
 
@@ -877,14 +933,27 @@ func describeToolCalls(calls []elelem.ToolCall) []string {
 }
 
 func droppedHistoryNotice(rounds, older int, calls []string) string {
+	return droppedHistoryNoticeWithHidden(rounds, older, calls, 0)
+}
+
+// droppedHistoryNoticeWithHidden is droppedHistoryNotice for a list that
+// already stands for hidden more calls than it names.
+func droppedHistoryNoticeWithHidden(
+	rounds, older int,
+	calls []string,
+	hidden int,
+) string {
 	listed := ""
 
 	if len(calls) > 0 {
 		shown := calls
 		if len(shown) > droppedNoticeCallLimit {
-			shown = append(slices.Clone(calls[:droppedNoticeCallLimit]),
-				fmt.Sprintf(droppedCallsMore,
-					len(calls)-droppedNoticeCallLimit))
+			shown = slices.Clone(calls[:droppedNoticeCallLimit])
+		}
+
+		if more := len(calls) + hidden - len(shown); more > 0 {
+			shown = append(slices.Clone(shown),
+				fmt.Sprintf(droppedCallsMore, more))
 		}
 
 		listed = fmt.Sprintf(droppedCallsFormat,

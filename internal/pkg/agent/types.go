@@ -285,7 +285,9 @@ type MessageRequest struct {
 	SystemPrompt    *MessageSystemPrompt `json:"systemPrompt,omitempty"`
 
 	// Images follow the message text, only for a model that accepts image
-	// input. A queued message or one to a child carries them too.
+	// input. A message queued to a running workflow turn or sent to a child
+	// with a durable inbox carries them too. Any other queued message with
+	// images is refused with session.ErrImagesNeedNewTurn.
 	Images []MessageImage `json:"images,omitempty"`
 
 	// To sends the message to a running child agent's inbox instead of the
@@ -465,7 +467,8 @@ type RuntimeOptions struct {
 	// keeps no room and sends no limit.
 	OutputReserveTokens int
 	// ModelRequestTimeout bounds each model request: a turn's rounds and a
-	// compaction summary. A turn has no overall time limit.
+	// compaction summary. It is not a turn limit: TurnTimeout and a
+	// request's TimeoutSeconds set the turn's deadline.
 	ModelRequestTimeout time.Duration
 
 	// BaseSystemPrompt overrides the deployment prompt. Empty reads SYSTEM.md
@@ -744,6 +747,12 @@ type runtimeTurn struct {
 	// of inserting everything a second time.
 	checkpointedEvents   int
 	checkpointedMessages int
+
+	// sunkOpeningEvent is the 1-based position in events of the opening event
+	// the turn already handed to the sink, or 0 when it handed none.
+	// publishInitialEvents shows the sink every other opening event, so a
+	// sink never sees this one twice.
+	sunkOpeningEvent int
 
 	// unpublished holds recorded events that are not durable yet, outbox
 	// the durable ones waiting for the observer and sink, in record order.

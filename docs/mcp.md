@@ -116,7 +116,7 @@ When a running server offers resources and its entry leaves `resources` on, the 
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `listMcpResources` | `server` (optional), `cursor`, `templatesCursor` | Each server's first page of resources (`uri`, `name`, `title`, `description`, `mimeType`, `size`) and resource templates (`uriTemplate`, ...), with `nextCursor` and `nextTemplatesCursor` when there is more. A cursor needs its `server`. |
+| `listMcpResources` | `server` (optional), `cursor`, `templatesCursor` | Each server's first page of resources (`uri`, `name`, `title`, `description`, `mimeType`, `size`) and resource templates (`uriTemplate`, ...), with `nextCursor` and `nextTemplatesCursor` when there is more. A cursor needs its `server`. `cursor` continues the resources, `templatesCursor` continues the templates, and with both set both lists continue. |
 | `readMcpResource` | `server`, `uri` | The resource's text, each item after a `[resource <uri> (<type>)]` line. Images reach a model that takes images like an MCP tool's images, and other binary contents are described by type and size. |
 
 The `server` argument lists only the servers that offer resources when the turn's tools are built. Descriptions and titles are cut to 256 bytes. Both results are `<toolOutput>` blocks with the notice that the text is data from an MCP server, under `PEEN_MAX_TOOL_RESULT_TOKENS`. A resource read is bounded at 8 MiB, the elelem default, before it is cut to fit. Peen passes a URI only to the server that owns it and never fetches it itself.

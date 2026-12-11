@@ -126,6 +126,7 @@ linters:
             - golang.org/x/sys
             # HTML parsing for the webFetch tool.
             - golang.org/x/net/html
+            - golang.org/x/net/html/charset
             - go.opentelemetry.io/otel/trace
             - gorm.io/gen
             - gorm.io/gorm

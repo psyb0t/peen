@@ -205,6 +205,48 @@ func TestDeferredRootRejectsForeignSavedIdentity(t *testing.T) {
 	}
 }
 
+func TestDeferredRootRunsInputBehindAnEndedSource(t *testing.T) {
+	t.Parallel()
+	fixture, message, _ := deferredRootFixture(t)
+	source, err := fixture.base.store.GetExecution(t.Context(),
+		message.SessionID, message.ExecutionID)
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name    string
+		state   models.ExecutionState
+		wantErr error
+	}{
+		{name: "completed", state: models.ExecutionStateCompleted},
+		{name: "failed", state: models.ExecutionStateFailed},
+		{
+			name: "running", state: models.ExecutionStateRunning,
+			wantErr: commerr.ErrConflict,
+		},
+		{
+			name: "paused", state: models.ExecutionStatePaused,
+			wantErr: commerr.ErrConflict,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			changed := *source
+			changed.State = tc.state
+			decoded, err := decodeDeferredRoot(&changed, message, nil)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.NotNil(t, decoded)
+		})
+	}
+}
+
 func TestDeferredRootRejectsWrongStateBeforeOpeningTurn(t *testing.T) {
 	t.Parallel()
 	fixture, message, _ := deferredRootFixture(t)

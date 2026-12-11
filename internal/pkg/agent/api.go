@@ -17,8 +17,8 @@ import (
 // depend on this surface rather than runtime storage internals.
 //
 // It is composed from one interface per concern so a consumer that only needs
-// part of it, such as a future public facade, can depend on the narrow piece
-// instead of the whole runtime.
+// part of it, such as the public pkg/peen facade, can depend on the narrow
+// piece instead of the whole runtime.
 type API interface {
 	MessageAPI
 	ModelAPI
@@ -429,7 +429,7 @@ func messageRequestToTurnRequest(
 // characters, not meaningful content, so a string of spaces still satisfies
 // it. This check lives here rather than in the HTTP handler because the
 // runtime is also reachable directly by an embedding Go caller through the
-// future pkg/peen facade, and that caller must see the same rejection the
+// pkg/peen facade, and that caller must see the same rejection the
 // HTTP edge does.
 func validateMessageRequest(request MessageRequest) error {
 	if err := validateTurnSettingsShape(request.OutputSchema,

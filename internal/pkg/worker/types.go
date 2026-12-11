@@ -14,12 +14,6 @@
 // means.
 package worker
 
-import (
-	"time"
-
-	"github.com/google/uuid"
-)
-
 // Kind is the form a worker process takes.
 type Kind string
 
@@ -105,60 +99,7 @@ const (
 	StateFailed State = "failed"
 )
 
-// Valid reports whether the state is one this build understands.
-func (s State) Valid() bool {
-	switch s {
-	case StateRequested, StateStarting, StateReady,
-		StateStopping, StateStopped, StateFailed:
-		return true
-	default:
-		return false
-	}
-}
-
 // Terminal reports whether a generation in this state can no longer run work.
 func (s State) Terminal() bool {
 	return s == StateStopped || s == StateFailed
-}
-
-// Generation is the durable record of one worker process.
-//
-// It exists before the process launches, so a controller that dies mid-launch
-// still leaves a row an operator can reconcile.
-type Generation struct {
-	ID        uuid.UUID
-	SessionID uuid.UUID
-
-	Kind               Kind
-	AgentSpace         string
-	AgentSpaceRevision int64
-	State              State
-
-	// Workspace is the literal path the worker runs in. It reads the same on
-	// the host, in a Docker controller, and inside a Docker worker.
-	Workspace string
-
-	// SocketPath is the private session-bound Unix socket this generation
-	// talks to its controller over.
-	SocketPath string
-
-	// ProcessID is the operating system PID of a control worker. It is zero for
-	// a Docker worker, whose identity is its container.
-	ProcessID int
-
-	// ContainerID identifies a Docker worker. ImageDigest records immutable
-	// repository identity when Docker reports one. It is empty for a local
-	// image without a repository digest.
-	ContainerID string
-	ImageDigest string
-
-	// FailureDetail says why a generation failed or was replaced. It never
-	// carries a credential.
-	FailureDetail string
-
-	// ExitCode is the worker's process or container exit status once it ended.
-	ExitCode int
-
-	StartedAt *time.Time
-	EndedAt   *time.Time
 }

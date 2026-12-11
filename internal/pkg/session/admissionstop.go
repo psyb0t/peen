@@ -9,6 +9,8 @@ import (
 
 // CancelPending invalidates current admissions, preserving future tickets.
 // It cancels bound preparation contexts and leaves other sessions untouched.
+// A ticket that is preparing or already admitted keeps its place until its
+// holder releases it, so no later ticket is admitted under it.
 func (g *AdmissionGate) CancelPending(sessionID uuid.UUID) int {
 	g.mutex.Lock()
 	line := g.lines[sessionID]
@@ -28,7 +30,7 @@ func (g *AdmissionGate) CancelPending(sessionID uuid.UUID) int {
 		cancellations = append(cancellations, ticket.cancellations...)
 
 		ticket.cancellations = nil
-		if ticket.preparing {
+		if ticket.preparing || ticket.holding {
 			retained = append(retained, ticket)
 		}
 	}

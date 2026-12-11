@@ -81,28 +81,51 @@ func TestListJobs_FiltersByState(t *testing.T) {
 	require.True(t, ok)
 }
 
-func TestListJobs_TruncatesOverBound(t *testing.T) {
+// Over the bound, the list keeps the newest jobs, still oldest first, so a
+// job the model just started is never the one left out.
+func TestListJobs_TruncatesOverBoundKeepingTheNewest(t *testing.T) {
 	t.Parallel()
 
-	executor := newTestJobExecutorWithLimits(t, Limits{MaxListJobs: 1})
+	const limit = 2
 
-	_, err := executor.RunCommand(context.Background(), RunCommandInput{
-		Purpose: jobToolsPurpose,
-		Command: "true",
-	})
-	require.NoError(t, err)
+	testCases := []struct {
+		name          string
+		jobs          int
+		wantTruncated bool
+	}{
+		{name: "over the bound", jobs: limit + 2, wantTruncated: true},
+		{name: "at the bound", jobs: limit},
+	}
 
-	_, err = executor.RunCommand(context.Background(), RunCommandInput{
-		Purpose: jobToolsPurpose,
-		Command: "true",
-	})
-	require.NoError(t, err)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	out, err := executor.ListJobs(context.Background(), ListJobsInput{})
-	require.NoError(t, err)
+			executor := newTestJobExecutorWithLimits(t,
+				Limits{MaxListJobs: limit})
 
-	assert.Len(t, out.Jobs, 1)
-	assert.True(t, out.Truncated)
+			started := make([]uuid.UUID, 0, tc.jobs)
+
+			for range tc.jobs {
+				out, err := executor.RunCommand(context.Background(),
+					RunCommandInput{Purpose: jobToolsPurpose, Command: "true"})
+				require.NoError(t, err)
+
+				started = append(started, out.JobID)
+			}
+
+			out, err := executor.ListJobs(context.Background(), ListJobsInput{})
+			require.NoError(t, err)
+
+			listed := make([]uuid.UUID, 0, len(out.Jobs))
+			for _, job := range out.Jobs {
+				listed = append(listed, job.JobID)
+			}
+
+			assert.Equal(t, started[len(started)-limit:], listed)
+			assert.Equal(t, tc.wantTruncated, out.Truncated)
+		})
+	}
 }
 
 func TestReadJobOutput_UnknownJobNotFound(t *testing.T) {

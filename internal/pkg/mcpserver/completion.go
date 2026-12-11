@@ -55,6 +55,7 @@ func (t tools) completeSessions(
 	prefix := strings.ToLower(value)
 	values := make([]string, 0, maxCompletionValues)
 	limit := int32(session.MaximumPageLimit)
+	more := false
 
 	for offset := int32(0); offset < maxCompletionScanned; offset += limit {
 		page, err := t.dependencies.Sessions.ListSessions(ctx,
@@ -63,19 +64,23 @@ func (t tools) completeSessions(
 			return completionFailure(ctx, err)
 		}
 
-		matching := make([]api.Session, 0, len(page.Items))
+		// Each match is checked against policy only when it could still be
+		// returned, so a prefix that many sessions share costs at most one
+		// check past the cap, not one per session on the page.
 		for _, item := range page.Items {
-			if strings.HasPrefix(item.Id.String(), prefix) {
-				matching = append(matching, item)
+			if !strings.HasPrefix(item.Id.String(), prefix) {
+				continue
 			}
-		}
 
-		visible, err := t.visibleSessions(ctx, matching)
-		if err != nil {
-			return completionFailure(ctx, err)
-		}
+			isVisible, err := t.sessionVisible(ctx, item.Id)
+			if err != nil {
+				return completionFailure(ctx, err)
+			}
 
-		for _, item := range visible {
+			if !isVisible {
+				continue
+			}
+
 			if len(values) == maxCompletionValues {
 				return completion(values, true), nil
 			}
@@ -83,12 +88,14 @@ func (t tools) completeSessions(
 			values = append(values, item.Id.String())
 		}
 
-		if !page.HasMore {
+		more = page.HasMore
+		if !more {
 			break
 		}
 	}
 
-	return completion(values, false), nil
+	// A scan that stopped at its cap with more sessions left is not complete.
+	return completion(values, more), nil
 }
 
 // completePaths lists the parent directory of the typed path. The typed

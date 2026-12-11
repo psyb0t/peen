@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/session"
 )
@@ -48,14 +49,20 @@ func (n *nativeWorkflowRunner) launchChild(
 	}
 
 	execution, err := n.submitChild(runCtx, parent.ID, actor, launch)
-	if err != nil {
-		if execution == nil {
-			runtime.endChildAgentRun(runCtx, launch.registry, sink, run,
-				nil, err)
-		}
+	if err != nil && execution == nil {
+		runtime.endChildAgentRun(runCtx, launch.registry, sink, run, nil, err)
 
 		return launchAgentOutput{}, ctxerrors.Wrap(err,
 			"submit accepted native child")
+	}
+
+	// A saved execution is the child's durable record, and the next handoff
+	// schedules a workflow that could not be started now. Reporting the launch
+	// as failed would have the parent launch the same work a second time.
+	if err != nil {
+		ctxscope.GetLogger(ctx).Warn("child saved but not scheduled yet",
+			"reason", "child_schedule_retained",
+			"agent_run_id", run.ID.String(), "err", err)
 	}
 
 	return launchAgentOutput{

@@ -90,11 +90,6 @@ func TestInputBoundsDoNotSend(t *testing.T) {
 	require.ErrorIs(t, err, commerr.ErrValidationFailed)
 	_, err = client.SendDocument(t.Context(), 12, "bad\nname", []byte("a"))
 	require.ErrorIs(t, err, commerr.ErrValidationFailed)
-	_, err = client.SendPhoto(t.Context(), 12, "file", nil)
-	require.ErrorIs(t, err, commerr.ErrValidationFailed)
-	_, err = client.SendPhoto(t.Context(), 12, "file",
-		make([]byte, maxPhotoBytes+1))
-	require.ErrorIs(t, err, commerr.ErrOutOfRange)
 	_, err = client.SendDocument(t.Context(), 12, "file",
 		make([]byte, maxUploadBytes+1))
 	require.ErrorIs(t, err, commerr.ErrOutOfRange)

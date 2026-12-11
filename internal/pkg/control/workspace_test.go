@@ -316,6 +316,10 @@ func TestWorkspacePolicyRefusesWorkspacesExposingControllerDirectories(
 			name:      "equals the configuration directory",
 			requested: layout.configuration,
 		},
+		{
+			name:      "sits inside the configuration directory",
+			requested: filepath.Join(layout.configuration, ".agents"),
+		},
 	}
 
 	for _, tc := range testCases {

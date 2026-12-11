@@ -1,13 +1,14 @@
-// Package testinfra is the extendable integration-test harness for a
-// servicepack app. Its baseline builds the servicepack image from the repo
-// Dockerfile and runs it, so a test exercises the real, containerized
-// application with whatever services it registers, and nothing more.
+// Package testinfra is the integration-test harness for Peen. It builds the
+// controller image from the repo Dockerfile, runs it with testcontainers
+// against a local OpenAI-compatible provider mock, and waits for /ready, so a
+// test exercises the real, containerized controller.
 //
-// Extend it with the external dependencies your services need (a database, a
-// cache, a broker via testcontainers-go): give Infra a field, start it in
-// Setup, wire the app container to it, and tear it down in Teardown. The DIND
-// runner already supports this: DEV_RUN_DIND uses the host network, so
-// testcontainers' host-published ports are reachable.
+// The provider mock records every completion request and can script tool
+// calls, hold a completion, and answer child agents. StartVariant runs extra
+// controllers with their own environment, and helpers copy state files, write
+// workspace files, read logs, and stop or kill the controller. The DIND runner
+// uses the host network, so the controller's listeners are reachable from the
+// test process.
 package testinfra
 
 import (
@@ -25,14 +26,15 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 	"github.com/testcontainers/testcontainers-go"
 )
 
 var errNoGoMod = errors.New("go.mod not found above the working directory")
 
-// Infra holds the containers a test package brought up. At the baseline that is
-// just the application image; extend it with one field per external dependency
-// (for example: Postgres *PostgresResource) as your services grow.
+// Infra holds what a test package brought up: the Peen controller container,
+// its image, the HTTP clients and URLs that reach it, and the provider mock it
+// talks to.
 type Infra struct {
 	App        testcontainers.Container
 	baseURL    string
@@ -51,25 +53,19 @@ func Setup(ctx context.Context) (*Infra, error) {
 		return nil, err
 	}
 
+	// A stale container from a killed run can hold host ports and memory, so
+	// it goes before this run starts. A failure here does not stop the run,
+	// which would only hide the suite's own result.
+	if err := removeStaleTestResources(ctx); err != nil {
+		ctxscope.GetLogger(ctx).Warn("stale test resources not removed",
+			"reason", "stale_cleanup_failed", "err", err)
+	}
+
 	provider := newOpenAIModelsMock()
 
-	listenAddress, err := reserveLoopbackAddress(ctx)
-	if err != nil {
-		return setupFailure(provider, err)
-	}
-
-	metricsListenAddress, err := reserveLoopbackAddress(ctx)
-	if err != nil {
-		return setupFailure(provider, err)
-	}
-
-	return startApp(
-		ctx,
-		root,
-		provider,
-		listenAddress,
-		metricsListenAddress,
-	)
+	// The listener addresses are reserved by startApp after the image is
+	// built, so the build does not leave them free for another process.
+	return startApp(ctx, root, provider)
 }
 
 func setupFailure(provider *openAIModelsMock, err error) (*Infra, error) {
@@ -95,6 +91,12 @@ func failedContainerSetup(
 		defer cancelCleanup()
 
 		if container != nil {
+			// The log is read before Terminate removes the container, so
+			// the setup error carries the controller's own refusal.
+			err = errors.Join(err, ctxerrors.Wrapf(commerr.ErrInvalidState,
+				"app container log tail:\n%s",
+				containerLogTail(cleanupCtx, container)))
+
 			terminateErr := container.Terminate(cleanupCtx)
 			if terminateErr != nil {
 				cleanupErr = ctxerrors.Wrap(
@@ -270,7 +272,19 @@ func (i *Infra) CopyStateFiles(
 			path.Join(appStateDirectory, name),
 		)
 		if err != nil {
-			continue
+			exists, existsErr := i.stateFileExists(ctx, name)
+			if existsErr != nil {
+				return errors.Join(
+					ctxerrors.Wrapf(err, "copy state file %q", name),
+					existsErr,
+				)
+			}
+
+			if !exists {
+				continue
+			}
+
+			return ctxerrors.Wrapf(err, "copy state file %q", name)
 		}
 
 		content, err := io.ReadAll(source)
@@ -292,6 +306,74 @@ func (i *Infra) CopyStateFiles(
 	}
 
 	return nil
+}
+
+// SnapshotStateDatabase copies one SQLite database of the container's state
+// directory into directory as a single consistent file. The controller keeps
+// writing, so the copy comes from SQLite's own backup, which reads one
+// transaction-consistent state of the database and its write-ahead log, not
+// from copying the database and its -wal and -shm files one by one.
+func (i *Infra) SnapshotStateDatabase(
+	ctx context.Context,
+	directory string,
+	name string,
+) error {
+	if i == nil || i.App == nil {
+		return ctxerrors.New("application container is unavailable")
+	}
+
+	snapshot := name + stateSnapshotSuffix
+	snapshotPath := path.Join(appStateDirectory, snapshot)
+
+	code, output, err := i.App.Exec(ctx, []string{
+		"sqlite3",
+		path.Join(appStateDirectory, name),
+		".backup '" + snapshotPath + "'",
+	})
+	if err != nil {
+		return ctxerrors.Wrapf(err, "back up state database %q", name)
+	}
+
+	if code != 0 {
+		text, _ := io.ReadAll(output)
+
+		return ctxerrors.Wrapf(commerr.ErrInvalidState,
+			"back up state database %q exited %d: %s", name, code, text)
+	}
+
+	copyErr := i.CopyStateFiles(ctx, directory, snapshot)
+	// The snapshot is a scratch file in the container, so it is removed
+	// whether or not the copy worked.
+	_, _, removeErr := i.App.Exec(ctx, []string{"rm", "-f", snapshotPath})
+
+	if copyErr != nil || removeErr != nil {
+		return errors.Join(copyErr, removeErr)
+	}
+
+	if err := os.Rename(
+		filepath.Join(directory, snapshot),
+		filepath.Join(directory, name),
+	); err != nil {
+		return ctxerrors.Wrapf(err, "name state database snapshot %q", name)
+	}
+
+	return nil
+}
+
+// stateFileExists reports whether the named file is in the container's state
+// directory, so a failed copy of a file that is there is not read as absent.
+func (i *Infra) stateFileExists(
+	ctx context.Context,
+	name string,
+) (bool, error) {
+	code, _, err := i.App.Exec(ctx, []string{
+		"test", "-e", path.Join(appStateDirectory, name),
+	})
+	if err != nil {
+		return false, ctxerrors.Wrapf(err, "check state file %q", name)
+	}
+
+	return code == 0, nil
 }
 
 // LastSystemPrompt returns the most recent provider request's system prompt.
@@ -347,7 +429,26 @@ func (i *Infra) APIURL(path string) string {
 	return i.baseURL + path
 }
 
+// checkStillRunning asks Docker, at most once per
+// readinessStateCheckInterval, whether the controller still runs. A
+// controller that refused to start never answers the readiness poll, so the
+// wait stops as soon as Docker says it exited.
+func (i *Infra) checkStillRunning(
+	ctx context.Context,
+	lastCheck *time.Time,
+) error {
+	if i.App == nil || time.Since(*lastCheck) < readinessStateCheckInterval {
+		return nil
+	}
+
+	*lastCheck = time.Now()
+
+	return stoppedContainerError(ctx, i.App)
+}
+
 func (i *Infra) waitForReady(ctx context.Context) error {
+	lastStateCheck := time.Now()
+
 	for {
 		request, err := http.NewRequestWithContext(
 			ctx,
@@ -365,6 +466,10 @@ func (i *Infra) waitForReady(ctx context.Context) error {
 			if response.StatusCode == http.StatusOK && closeErr == nil {
 				return nil
 			}
+		}
+
+		if err := i.checkStillRunning(ctx, &lastStateCheck); err != nil {
+			return ctxerrors.Wrap(err, "wait for application readiness")
 		}
 
 		select {
@@ -396,8 +501,9 @@ func (i *Infra) HTTPClient() *http.Client {
 	return i.client
 }
 
-// AppLogs returns the current production container logs for failed API-test
-// diagnostics. Test code must use them only to explain a failed contract.
+// AppLogs returns the current production container logs. Tests use them to
+// explain a failed contract and, where the log is the only observable, to
+// assert on a record the controller writes, such as the audit record.
 func (i *Infra) AppLogs(ctx context.Context) (string, error) {
 	if i.App == nil {
 		return "", ctxerrors.New("app container is unavailable")
@@ -429,4 +535,17 @@ func (i *Infra) HoldNextCompletion() (*CompletionHold, error) {
 	}
 
 	return i.provider.HoldNextCompletion()
+}
+
+// HoldNextCompletionMatching blocks the next provider completion whose user
+// messages contain userMessage, so a scheduled turn or another conversation
+// cannot take the hold. Release withdraws a hold no request took.
+func (i *Infra) HoldNextCompletionMatching(
+	userMessage string,
+) (*CompletionHold, error) {
+	if i.provider == nil {
+		return nil, ctxerrors.New("provider mock is unavailable")
+	}
+
+	return i.provider.HoldNextCompletionMatching(userMessage)
 }

@@ -34,6 +34,13 @@ func (s *Store) deliverInboxRow(
 		return nil, nil, nil
 	}
 
+	// A deferred row is held for a later turn and a forwarded one belongs to
+	// another execution's flow. Neither goes into this turn's transcript.
+	if row.State != models.InboxMessageStateQueued {
+		return nil, nil, ctxerrors.Wrapf(commerr.ErrConflict,
+			"inbox request is %s, not queued", row.State)
+	}
+
 	messages, err := inboxTranscriptMessages(row)
 	if err != nil {
 		return nil, nil, ctxerrors.Wrap(err, "decode delivered inbox parts")

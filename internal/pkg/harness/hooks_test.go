@@ -166,6 +166,32 @@ preToolUse:
 `,
 		},
 		{
+			name: "invalid regex in a group matcher",
+			document: `version: 1
+preToolUse:
+  - match:
+      input:
+        /command:
+          regex: "rm (-rf"
+    actions:
+      - type: deny
+        reason: Blocked.
+`,
+		},
+		{
+			name: "invalid regex in an action predicate",
+			document: `version: 1
+preToolUse:
+  - actions:
+      - type: deny
+        reason: Blocked.
+        when:
+          input:
+            /command:
+              regex: "[unclosed"
+`,
+		},
+		{
 			name: "negative command timeout",
 			document: `version: 1
 preToolUse:

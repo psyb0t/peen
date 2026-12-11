@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,9 +159,17 @@ func TestRunClosesAfterOpenFailure(t *testing.T) {
 }
 
 type oneshotStub struct {
-	space     string
-	question  bool
-	failOpen  bool
+	space    string
+	question bool
+	// asks is how many questions the turn asks one after another, each
+	// ending with the reply it receives, or with the cancel a refused
+	// question requests.
+	asks     int
+	failOpen bool
+
+	replyMutex sync.Mutex
+	replies    []string
+
 	opens     atomic.Int32
 	moves     atomic.Int32
 	cancels   atomic.Int32
@@ -273,6 +282,12 @@ func (s *oneshotStub) socket(
 		}))
 	}
 	write("turn.started", map[string]any{}, "")
+	if s.asks > 0 {
+		s.askQuestions(t, socket, write, message.ID)
+
+		return
+	}
+
 	if s.question {
 		write("question.asked", map[string]any{"question": "continue?"}, "")
 		select {
@@ -291,4 +306,140 @@ func (s *oneshotStub) socket(
 	}
 	write("turn.completed", map[string]any{}, "")
 	write("message.completed", map[string]any{"queued": false}, message.ID)
+}
+
+// askQuestions asks s.asks questions in turn. A reply frame answers the
+// current one and the next is asked. A cancel ends the turn as cancelled.
+func (s *oneshotStub) askQuestions(
+	t *testing.T,
+	socket *websocket.Conn,
+	write func(string, any, string),
+	messageID string,
+) {
+	t.Helper()
+
+	replyFrames := make(chan wsapi.MessageSend, s.asks)
+
+	go func() {
+		for {
+			reply := wsapi.MessageSend{}
+			if err := socket.ReadJSON(&reply); err != nil {
+				return
+			}
+
+			replyFrames <- reply
+		}
+	}()
+
+	for range s.asks {
+		write("question.asked", map[string]any{"question": "continue?"}, "")
+
+		select {
+		case reply := <-replyFrames:
+			s.replyMutex.Lock()
+			s.replies = append(s.replies, reply.Data.Message)
+			s.replyMutex.Unlock()
+		case <-s.cancelled:
+			write("message.failed", map[string]any{
+				"code": "TURN_CANCELLED", "message": "cancelled",
+			}, messageID)
+			write("turn.cancelled", map[string]any{"reason": "cancelled"}, "")
+
+			return
+		case <-time.After(oneshotTestTimeout):
+			t.Error("question was neither answered nor refused")
+
+			return
+		}
+	}
+
+	write("turn.completed", map[string]any{}, "")
+	write("message.completed", map[string]any{"queued": false}, messageID)
+}
+
+func (s *oneshotStub) receivedReplies() []string {
+	s.replyMutex.Lock()
+	defer s.replyMutex.Unlock()
+
+	return append([]string(nil), s.replies...)
+}
+
+func TestRunAnswersQuestionsFromOptionsAnswers(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		asks        int
+		input       string
+		wantReplies []string
+		wantErr     error
+		wantOutcome controlclient.TurnOutcome
+	}{
+		{
+			name: "typed answer", asks: 1, input: "yes\n",
+			wantReplies: []string{"yes"},
+			wantOutcome: controlclient.TurnOutcomeCompleted,
+		},
+		{
+			name: "answer without a final newline", asks: 1, input: "yes",
+			wantReplies: []string{"yes"},
+			wantOutcome: controlclient.TurnOutcomeCompleted,
+		},
+		{
+			name: "two questions, two lines", asks: 2, input: "a\nb\n",
+			wantReplies: []string{"a", "b"},
+			wantOutcome: controlclient.TurnOutcomeCompleted,
+		},
+		{
+			name: "empty line refuses", asks: 1, input: "\n",
+			wantErr:     ErrQuestionUnanswerable,
+			wantOutcome: controlclient.TurnOutcomeCancelled,
+		},
+		{
+			name: "end of input refuses", asks: 1, input: "",
+			wantErr:     ErrQuestionUnanswerable,
+			wantOutcome: controlclient.TurnOutcomeCancelled,
+		},
+		{
+			name: "second question after the input ended is refused",
+			asks: 2, input: "yes",
+			wantReplies: []string{"yes"},
+			wantErr:     ErrQuestionUnanswerable,
+			wantOutcome: controlclient.TurnOutcomeCancelled,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stub := &oneshotStub{space: "control", asks: tc.asks}
+			client := stub.connection(t)
+			stderr := &strings.Builder{}
+
+			result, err := Run(t.Context(), Options{
+				Workspace: "/workspace",
+				Message:   wsapi.MessageSendData{Message: "prompt"},
+				Stdout:    io.Discard,
+				Stderr:    stderr,
+				Answers:   strings.NewReader(tc.input),
+				Connect: func(context.Context) (Connection, error) {
+					return Connection{
+						Client: client,
+						Close:  func(context.Context) error { return nil },
+					}, nil
+				},
+			})
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, tc.wantOutcome, result.Outcome)
+			assert.Equal(t, tc.wantReplies, stub.receivedReplies())
+			assert.Contains(t, stderr.String(), answerPrompt)
+		})
+	}
 }

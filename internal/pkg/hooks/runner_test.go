@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -765,6 +766,47 @@ func TestRunCommandStopsWhenItsContextExpires(t *testing.T) {
 	})
 	assert.Empty(t, output)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// A hook whose child keeps the output pipe open must not hold the runner
+// past its deadline, and the child must not outlive the hook.
+func TestRunCommandStopsADescendantHoldingTheOutput(t *testing.T) {
+	t.Parallel()
+
+	const returnBound = 10 * time.Second
+
+	directory := t.TempDir()
+	pidFile := filepath.Join(directory, "child.pid")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	t.Cleanup(cancel)
+
+	started := time.Now()
+	_, err := runCommand(ctx, CommandInput{
+		Command:    "/bin/sh",
+		Args:       []string{"-c", `sleep 60 & echo $! > child.pid; wait`},
+		WorkingDir: directory,
+		MaxOutput:  defaultCommandOutput,
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(started), returnBound)
+
+	raw, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+
+	pid := strings.TrimSpace(string(raw))
+	assert.Eventually(t, func() bool {
+		//nolint:gosec // The PID comes from the test's own child process.
+		stat, err := os.ReadFile(filepath.Join("/proc", pid, "stat"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+
+		// A killed child the init process has not reaped yet is a zombie.
+		_, after, found := strings.Cut(string(stat), ") ")
+
+		return found && strings.HasPrefix(after, "Z")
+	}, returnBound, 20*time.Millisecond)
 }
 
 func TestMatchGlobAndInputMatching(t *testing.T) {

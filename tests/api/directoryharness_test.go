@@ -32,10 +32,10 @@ func TestAPIDirectoryHopReloadsWorkerHarnessAndPersistsCWD(t *testing.T) {
 		},
 		FinalAnswer: "done",
 	})
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(directoryHopMessage)
 	sendSessionMessage(t, connection, workspace.sessionID, directoryHopMessage)
 	readFramesUntilTurnCompleted(t, connection)
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(directoryHopMessage, before)
 	require.Len(t, requests, 3)
 	assert.NotContains(t, requests[0][0].Content, directoryHopMarker)
 	assert.Contains(t, requests[1][0].Content, directoryHopMarker)
@@ -57,10 +57,10 @@ func TestAPIDirectoryHopReloadsWorkerHarnessAndPersistsCWD(t *testing.T) {
 	assert.Equal(t, 2, toolResults)
 	assert.True(t, readSeen)
 	integrationInfra.DisableScriptedToolTurn()
-	before = len(integrationInfra.ProviderRequests())
+	before = providerRequestCount("continue in the same directory")
 	sendSessionMessage(t, connection, workspace.sessionID, "continue in the same directory")
 	readFramesUntilTurnCompleted(t, connection)
-	requests = providerRequestsSince(before)
+	requests = providerRequestsSince("continue in the same directory", before)
 	require.Len(t, requests, 1)
 	assert.Contains(t, requests[0][0].Content, directoryHopMarker)
 }

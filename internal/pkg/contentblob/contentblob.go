@@ -14,7 +14,9 @@
 // Expand(Compact(x)) returns x byte for byte. Callers compare stored JSON with
 // freshly encoded JSON, so a codec that reordered keys or re-escaped text would
 // break them. A reference is replaced by the exact bytes it names, and those
-// bytes may hold references of their own.
+// bytes may hold references of their own. That holds for every x, a document
+// that already looks like a compacted one included: Compact stores such a
+// document in a literal envelope, which Expand returns as it is.
 package contentblob
 
 import (
@@ -50,6 +52,10 @@ const (
 	// Real documents nest runs inside strings inside runs a few times at most.
 	maxExpandDepth = 32
 
+	// maxExpandedBytes bounds the document Expand returns. A real stored
+	// document is a turn's context at most, well under this.
+	maxExpandedBytes = 256 << 20
+
 	hashLength = sha256.Size * 2
 )
 
@@ -63,6 +69,11 @@ const (
 	markerText     = escapedOpen + `peen-blob`
 	envelopePrefix = `{"` + escapedOpen + `peen-blobs` + escapedClose + `":`
 	envelopeSuffix = `}`
+
+	// literalPrefix opens the envelope that holds a document which itself
+	// looks like an envelope. Expand returns its body as it is and follows
+	// no reference inside it.
+	literalPrefix  = `{"` + escapedOpen + `peen-literal` + escapedClose + `":`
 	referenceStart = `{"` + escapedOpen + `peen-blob` + escapedClose + `":"`
 	referenceEnd   = `"}`
 
@@ -90,6 +101,13 @@ type FetchFunc func(hashes []string) (map[string][]byte, error)
 // unchanged, with no blobs, when raw is short, is not JSON, has nothing long
 // enough to move, or already contains the marker text.
 func Compact(raw []byte) ([]byte, []Blob) {
+	// A document that already has an envelope's shape is data. It is wrapped
+	// in the literal envelope so Expand returns it as it is instead of
+	// following what looks like references inside it.
+	if hasEnvelopeShape(raw) {
+		return literalEnvelope(raw), nil
+	}
+
 	// Invalid JSON would produce blobs ValidBlob rejects on the way back in,
 	// so it stays whole. Writes are rare next to reads, so this check is
 	// cheap where it runs.
@@ -98,7 +116,9 @@ func Compact(raw []byte) ([]byte, []Blob) {
 		return raw, nil
 	}
 
-	compactor := &compactor{raw: raw, seen: map[string]bool{}}
+	compactor := &compactor{
+		raw: raw, seen: map[string]bool{}, layers: map[string]int{},
+	}
 
 	start := skipSpace(raw, 0)
 
@@ -122,16 +142,39 @@ func Compact(raw []byte) ([]byte, []Blob) {
 	return compacted, compactor.blobs
 }
 
-// IsCompacted reports whether raw is a document Compact rewrote.
+// IsCompacted reports whether raw is a document Compact rewrote, with blob
+// references or as a literal.
 func IsCompacted(raw []byte) bool {
+	return hasEnvelopeShape(raw)
+}
+
+func hasEnvelopeShape(raw []byte) bool {
+	return isBlobEnvelope(raw) || isLiteralEnvelope(raw)
+}
+
+func isBlobEnvelope(raw []byte) bool {
 	return bytes.HasPrefix(raw, []byte(envelopePrefix)) &&
 		bytes.HasSuffix(raw, []byte(envelopeSuffix))
 }
 
+func isLiteralEnvelope(raw []byte) bool {
+	return bytes.HasPrefix(raw, []byte(literalPrefix)) &&
+		bytes.HasSuffix(raw, []byte(envelopeSuffix))
+}
+
+func literalEnvelope(raw []byte) []byte {
+	wrapped := make([]byte, 0,
+		len(literalPrefix)+len(raw)+len(envelopeSuffix))
+	wrapped = append(wrapped, literalPrefix...)
+	wrapped = append(wrapped, raw...)
+
+	return append(wrapped, envelopeSuffix...)
+}
+
 // References returns the distinct hashes raw refers to directly, in first-use
-// order. The blobs they name may refer to more.
+// order. The blobs they name may refer to more. A literal refers to none.
 func References(raw []byte) []string {
-	if !IsCompacted(raw) {
+	if !isBlobEnvelope(raw) || isLiteralEnvelope(raw) {
 		return nil
 	}
 
@@ -142,8 +185,20 @@ func References(raw []byte) []string {
 // layer by layer. A document Compact left alone is returned unchanged. A
 // missing blob is an error. fetch must return only blobs whose bytes match
 // their hash; CachedFetch checks each blob once, when it is first loaded.
+//
+// The expanded document is bounded by maxExpandedBytes, because blobs and
+// documents can come from a worker, and a blob that repeats one reference
+// multiplies the document on every layer.
 func Expand(raw []byte, fetch FetchFunc) ([]byte, error) {
-	if !IsCompacted(raw) {
+	return expandWithin(raw, fetch, maxExpandedBytes)
+}
+
+func expandWithin(raw []byte, fetch FetchFunc, limit int) ([]byte, error) {
+	if isLiteralEnvelope(raw) {
+		return raw[len(literalPrefix) : len(raw)-len(envelopeSuffix)], nil
+	}
+
+	if !isBlobEnvelope(raw) {
 		return raw, nil
 	}
 
@@ -153,29 +208,48 @@ func Expand(raw []byte, fetch FetchFunc) ([]byte, error) {
 			"compacted document holds no blob references")
 	}
 
-	for range maxExpandDepth {
+	for round := 0; ; round++ {
 		hashes := referencesIn(body)
 		if len(hashes) == 0 {
 			return body, nil
 		}
 
-		blobs, err := fetch(hashes)
+		if round >= maxExpandDepth {
+			return nil, ctxerrors.Wrapf(commerr.ErrValidationFailed,
+				"compacted document nests references deeper than %d",
+				maxExpandDepth)
+		}
+
+		blobs, err := fetchAll(hashes, fetch)
 		if err != nil {
-			return nil, ctxerrors.Wrap(err, "fetch content blobs")
+			return nil, err
 		}
 
-		for _, hash := range hashes {
-			if _, found := blobs[hash]; !found {
-				return nil, ctxerrors.Wrapf(commerr.ErrNotFound,
-					"content blob %s", hash)
-			}
+		spliced, fits := splice(body, blobs, limit)
+		if !fits {
+			return nil, ctxerrors.Wrapf(commerr.ErrValidationFailed,
+				"compacted document expands beyond %d bytes", limit)
 		}
 
-		body = splice(body, blobs)
+		body = spliced
+	}
+}
+
+// fetchAll fetches the named blobs and fails when any of them is missing.
+func fetchAll(hashes []string, fetch FetchFunc) (map[string][]byte, error) {
+	blobs, err := fetch(hashes)
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "fetch content blobs")
 	}
 
-	return nil, ctxerrors.Wrapf(commerr.ErrValidationFailed,
-		"compacted document nests references deeper than %d", maxExpandDepth)
+	for _, hash := range hashes {
+		if _, found := blobs[hash]; !found {
+			return nil, ctxerrors.Wrapf(commerr.ErrNotFound,
+				"content blob %s", hash)
+		}
+	}
+
+	return blobs, nil
 }
 
 // ValidBlob reports whether data is a part Compact could have stored under
@@ -198,6 +272,9 @@ type compactor struct {
 	raw   []byte
 	blobs []Blob
 	seen  map[string]bool
+	// layers holds, for each stored blob, how many rounds of Expand it takes
+	// to restore: one, plus the most of any blob its bytes refer to.
+	layers map[string]int
 }
 
 // value compacts the value that starts at start and returns its compacted
@@ -377,7 +454,10 @@ func (c *compactor) foldRuns(elements []arrayElement) ([]arrayElement, bool) {
 		runStart = index + 1
 
 		span := runSpan(run)
-		if len(span) < MinBlobBytes {
+
+		// A run that would nest deeper than Expand follows stays inline,
+		// so every document Compact writes can be read back.
+		if len(span) < MinBlobBytes || c.layersOf(span) > maxExpandDepth {
 			folded = append(folded, run...)
 
 			continue
@@ -449,12 +529,24 @@ func runSpan(run []arrayElement) []byte {
 	return span.Bytes()
 }
 
+// layersOf returns how many rounds of Expand restore data stored as a blob.
+func (c *compactor) layersOf(data []byte) int {
+	deepest := 0
+
+	for _, hash := range referencesIn(data) {
+		deepest = max(deepest, c.layers[hash])
+	}
+
+	return deepest + 1
+}
+
 // reference records data as a blob and returns the reference to it.
 func (c *compactor) reference(data []byte) []byte {
 	hash := hashOf(data)
 
 	if !c.seen[hash] {
 		c.seen[hash] = true
+		c.layers[hash] = c.layersOf(data)
 		c.blobs = append(c.blobs, Blob{Hash: hash, Data: bytes.Clone(data)})
 	}
 
@@ -505,10 +597,12 @@ func referencesIn(body []byte) []string {
 }
 
 // splice replaces every reference in body with the bytes it names.
-func splice(body []byte, blobs map[string][]byte) []byte {
+// splice replaces each reference in body with its blob. It reports false, and
+// stops building, once the result would pass limit bytes.
+func splice(body []byte, blobs map[string][]byte, limit int) ([]byte, bool) {
 	var out bytes.Buffer
 
-	out.Grow(len(body))
+	out.Grow(min(len(body), limit))
 
 	last := 0
 
@@ -518,6 +612,10 @@ func splice(body []byte, blobs map[string][]byte) []byte {
 			break
 		}
 
+		if out.Len()+start-last+len(blobs[hash]) > limit {
+			return nil, false
+		}
+
 		out.Write(body[last:start])
 		out.Write(blobs[hash])
 
@@ -525,9 +623,13 @@ func splice(body []byte, blobs map[string][]byte) []byte {
 		offset = next
 	}
 
+	if out.Len()+len(body)-last > limit {
+		return nil, false
+	}
+
 	out.Write(body[last:])
 
-	return out.Bytes()
+	return out.Bytes(), true
 }
 
 // nextReference finds the first reference at or after offset and returns its

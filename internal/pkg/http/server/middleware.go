@@ -63,7 +63,7 @@ func (s *Server) requestMetrics(next http.Handler) http.Handler {
 
 		s.deps.Metrics.HTTPCompleted(
 			r.Method,
-			metricRoute(r.URL.Path),
+			metricRoute(r),
 			strconv.Itoa(writer.status),
 			outcome,
 			time.Since(startedAt),
@@ -314,48 +314,40 @@ func (w *metricsResponseWriter) Write(body []byte) (int, error) {
 	return written, nil
 }
 
-func metricRoute(path string) string {
-	if route := staticMetricRoute(path); route != "" {
-		return route
-	}
+// metricRoute names the route a request is counted under. The label set is
+// bounded: the two probes, the WebSocket, the two protocol mounts, the
+// control surface, and the path templates of the OpenAPI spec. A REST path
+// the spec does not declare is "unmatched", so a client cannot create new
+// series by inventing paths.
+func metricRoute(r *http.Request) string {
+	path := r.URL.Path
 
-	return dynamicMetricRoute(path)
-}
-
-func staticMetricRoute(path string) string {
-	switch path {
-	case healthzPath,
-		readyPath,
-		webSocketPath,
-		apiBaseURL + "/messages",
-		apiBaseURL + "/session",
-		apiBaseURL + "/session/cancel",
-		apiBaseURL + "/session/events",
-		apiBaseURL + "/session/files",
-		workspaceFileContentPath,
-		apiBaseURL + "/session/jobs",
-		apiBaseURL + "/session/agents":
-		return path
-	default:
-		return ""
-	}
-}
-
-func dynamicMetricRoute(path string) string {
 	switch {
-	case strings.HasPrefix(path, apiBaseURL+"/session/jobs/") &&
-		strings.HasSuffix(path, "/output"):
-		return apiBaseURL + "/session/jobs/{jobId}/output"
-	case strings.HasPrefix(path, apiBaseURL+"/session/jobs/") &&
-		strings.HasSuffix(path, "/signal"):
-		return apiBaseURL + "/session/jobs/{jobId}/signal"
-	case strings.HasPrefix(path, apiBaseURL+"/session/agents/") &&
-		strings.HasSuffix(path, "/messages"):
-		return apiBaseURL + "/session/agents/{agentRunId}/messages"
-	case strings.HasPrefix(path, apiBaseURL+"/session/agents/") &&
-		strings.HasSuffix(path, "/cancel"):
-		return apiBaseURL + "/session/agents/{agentRunId}/cancel"
+	case path == healthzPath, path == readyPath, path == webSocketPath:
+		return path
+	case path == mcpBaseURL || strings.HasPrefix(path, mcpBaseURL+"/"):
+		return mcpBaseURL
+	case path == openAIBaseURL || strings.HasPrefix(path, openAIBaseURL+"/"):
+		return openAIBaseURL
+	case path == apiBaseURL || strings.HasPrefix(path, apiBaseURL+"/"):
+		return apiMetricRoute(r)
 	default:
+		return metricRouteControlSurface
+	}
+}
+
+// apiMetricRoute is the spec's path template for a REST request, such as
+// "/api/v1/session/jobs/{jobId}/output".
+func apiMetricRoute(r *http.Request) string {
+	router, err := specRouter()
+	if err != nil {
 		return metricRouteUnmatched
 	}
+
+	route, _, err := router.FindRoute(r)
+	if err != nil {
+		return metricRouteUnmatched
+	}
+
+	return apiBaseURL + route.Path
 }

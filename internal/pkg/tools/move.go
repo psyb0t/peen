@@ -35,6 +35,13 @@ func (e *Executor) MovePath(
 		return MovePathOutput{}, ctxerrors.Wrap(err, "resolve move source")
 	}
 
+	if e.isProtectedRoot(source) {
+		return MovePathOutput{}, ctxerrors.Wrap(
+			commerr.ErrValidationFailed,
+			"refusing to move the workspace root or filesystem root",
+		)
+	}
+
 	destination, err := e.resolvePath(input.Destination)
 	if err != nil {
 		return MovePathOutput{}, ctxerrors.Wrap(err, "resolve move destination")
@@ -93,19 +100,16 @@ func (e *Executor) requireMoveObservation(
 		return "", e.requireObserved(source)
 	}
 
-	content, _, err := e.readRegularFile(
-		source,
-		int64(e.limits.MaxWriteBytes),
-	)
+	contentHash, _, err := e.hashRegularFile(source)
 	if err != nil {
-		return "", ctxerrors.Wrap(err, "read file before moving it")
+		return "", ctxerrors.Wrap(err, "hash file before moving it")
 	}
 
-	if err := e.requireObservedContent(source, content); err != nil {
+	if err := e.requireObservedHash(source, contentHash); err != nil {
 		return "", err
 	}
 
-	return hashBytes(content), nil
+	return contentHash, nil
 }
 
 // checkDestinationFree rejects a move whose destination already exists,

@@ -26,10 +26,14 @@ type ConversationRequest struct {
 	Workspace  string
 	AgentSpace string
 	Message    agent.MessageRequest
-	// CreatedMessage replaces Message when opening Workspace created the
-	// session. A caller seeds a new session with history this way without
-	// replaying it into a session that already holds its own.
-	CreatedMessage *agent.MessageRequest
+	// CreatedMessage builds the message that replaces Message when opening
+	// Workspace creates the session. A caller seeds a new session with history
+	// this way without replaying it into a session that already holds its
+	// own. It runs only when the session is about to be created, inside the
+	// open's transaction, so an error refuses the request and leaves no
+	// session behind, and a history the existing session never reads is
+	// never checked.
+	CreatedMessage func() (agent.MessageRequest, error)
 	OnEvent        func(session.FeedItem) error
 }
 
@@ -82,7 +86,7 @@ func (c *Conversation) Run(
 	ctx context.Context,
 	input ConversationRequest,
 ) (*ConversationResult, error) {
-	stored, created, err := c.resolve(ctx, input)
+	stored, createdMessage, err := c.resolve(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +118,8 @@ func (c *Conversation) Run(
 	}()
 
 	request := input.Message
-	if created && input.CreatedMessage != nil {
-		request = *input.CreatedMessage
+	if createdMessage != nil {
+		request = *createdMessage
 	}
 
 	request.RequireNewTurn = true
@@ -148,39 +152,60 @@ func (c *Conversation) turnContext(
 	}
 }
 
-// resolve reports whether opening the workspace created the session.
+// resolve returns the session and, when opening the workspace created it,
+// the message CreatedMessage built for it.
 func (c *Conversation) resolve(
 	ctx context.Context,
 	input ConversationRequest,
-) (*models.Session, bool, error) {
+) (*models.Session, *agent.MessageRequest, error) {
 	if err := validateConversationRequest(input); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 
-	if input.SessionID == uuid.Nil {
-		opened, err := c.registry.Open(ctx,
-			input.Workspace, input.AgentSpace)
-		if err != nil {
-			return nil, false, ctxerrors.Wrap(err,
-				"open conversation workspace")
-		}
+	if input.SessionID != uuid.Nil {
+		stored, err := c.registry.workspaceSession(ctx, input.SessionID)
 
-		stored, err := c.registry.workspaceSession(ctx, opened.Session.ID)
-
-		return stored, opened.Created, err
+		return stored, nil, err
 	}
 
-	stored, err := c.registry.workspaceSession(ctx, input.SessionID)
+	var createdMessage *agent.MessageRequest
 
-	return stored, false, err
+	opened, err := c.registry.open(ctx, input.Workspace, input.AgentSpace,
+		func() error {
+			if input.CreatedMessage == nil {
+				return nil
+			}
+
+			built, err := input.CreatedMessage()
+			if err != nil {
+				return ctxerrors.Wrap(err, "build created session message")
+			}
+
+			if privilegedMessage(built) {
+				return ctxerrors.Wrap(commerr.ErrValidationFailed,
+					"created session message is privileged")
+			}
+
+			createdMessage = &built
+
+			return nil
+		})
+	if err != nil {
+		return nil, nil, ctxerrors.Wrap(err, "open conversation workspace")
+	}
+
+	stored, err := c.registry.workspaceSession(ctx, opened.Session.ID)
+	if !opened.Created {
+		createdMessage = nil
+	}
+
+	return stored, createdMessage, err
 }
 
 func validateConversationRequest(input ConversationRequest) error {
 	if (input.SessionID == uuid.Nil) == (input.Workspace == "") ||
 		privilegedMessage(input.Message) ||
-		(input.CreatedMessage != nil &&
-			(input.SessionID != uuid.Nil ||
-				privilegedMessage(*input.CreatedMessage))) ||
+		(input.CreatedMessage != nil && input.SessionID != uuid.Nil) ||
 		(input.SessionID != uuid.Nil &&
 			input.AgentSpace != "") {
 		return ctxerrors.Wrap(commerr.ErrValidationFailed,
@@ -284,8 +309,13 @@ func (c *Conversation) await(
 			return nil, ctxerrors.Wrap(ctx.Err(), "wait for conversation")
 		case page, open := <-pages:
 			if !open {
-				return nil, ctxerrors.Wrap(commerr.ErrInvalidState,
-					"conversation feed disconnected")
+				if err := c.resubscribe(ctx, stream); err != nil {
+					return nil, err
+				}
+
+				pages = stream.pages
+
+				continue
 			}
 
 			if err := stream.observe(page); err != nil {

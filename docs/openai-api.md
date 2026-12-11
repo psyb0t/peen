@@ -64,7 +64,7 @@ Without `X-Peen-Session-ID`, Peen opens or resumes the one session for the works
 
 A successful response carries `X-Peen-Session-ID`. Send it on a later request to continue that session. A non-streaming error response carries no session header. To find a session by workspace, [list the sessions](https://psyb0t.github.io/peen/api/list-sessions/). A session ID must be a canonical UUID. When you send a session ID, only the last message is read and sent; earlier messages and system prompts in the request are ignored. The last message must have role `user`. A running turn refuses another request as busy rather than queueing it. System sessions cannot be reached through this surface.
 
-When you send a workspace path and that request creates the workspace's session, system messages become an appended system prompt, joined in order. Earlier user and assistant messages become escaped text in a `<priorConversation>` block before the last user message. Images are attached in their original order, and each leaves a numbered `[Attached image N]` placeholder where it appeared, in the history or in the last message. These messages and images enter the durable transcript and provider requests. When the workspace's session already exists, because an earlier request, the control surface, cron, or another entry point opened it, only the last message is read and sent, the same as with a session ID, because the session already holds its own history. A client that resends its whole history on every call adds each exchange to the transcript once.
+When you send a workspace path and that request creates the workspace's session, system messages become an appended system prompt, joined in order. Earlier user and assistant messages become escaped text in a `<priorConversation>` block before the last user message. Images are attached in their original order, and each leaves a numbered `[Attached image N]` placeholder where it appeared, in the history or in the last message. These messages and images enter the durable transcript and provider requests. Peen checks the earlier messages only in that case. A history it cannot accept, such as an unknown role, a remote image URL, or more images in total than `PEEN_MAX_IMAGES_PER_MESSAGE`, answers 400 and creates no session. When the workspace's session already exists, because an earlier request, the control surface, cron, or another entry point opened it, only the last message is read and sent, the same as with a session ID, because the session already holds its own history. Earlier messages are then not checked, so a history that grew past the image limit does not refuse the request. A client that resends its whole history on every call adds each exchange to the transcript once.
 
 ## Request fields
 
@@ -107,6 +107,8 @@ A streaming reply has `Content-Type: text/event-stream`. Each event is a `data:`
 2. Content chunks follow, one per committed text delta. A turn that produced no live text, such as a structured reply, sends its final text in one content chunk once it validates.
 3. The finish chunk has an empty `delta`, `finish_reason`, and `usage`. `usage` is always sent here, whether or not `stream_options` asks for it.
 4. `data: [DONE]` ends the stream.
+
+Every chunk of one stream has the same `model`, chosen before the first chunk: the `model` the request named, else `PEEN_DEFAULT_MODEL`.
 
 An error after streaming starts sends a last chunk with `finish_reason: "error"` and the error in an `x-peen` field, then `data: [DONE]`:
 

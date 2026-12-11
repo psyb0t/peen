@@ -58,7 +58,6 @@ type Options struct {
 	MaxSystemPromptBytes int
 	MaxFileBytes         int64
 	MaxImageBytes        int
-	MaxImages            int
 }
 
 type Engine struct {

@@ -122,9 +122,12 @@ func assertRetainedCancellationReport(
 	events, err := fixture.store.ListAgentRunEvents(t.Context(),
 		fixture.sessionID, before.ID, ListAgentRunEventsOptions{})
 	require.NoError(t, err)
-	require.Len(t, events.Items, 1)
-	assert.Equal(t, EventTypeAgentRunCancelled, events.Items[0].EventType)
-	assert.Equal(t, &events.Items[0].ID, page.Items[0].SourceEventID)
+	// A grandchild settles first and reports to this child while it is still
+	// open, so its report and the sweep that accounts for it come earlier.
+	require.NotEmpty(t, events.Items)
+	last := events.Items[len(events.Items)-1]
+	assert.Equal(t, EventTypeAgentRunCancelled, last.EventType)
+	assert.Equal(t, &last.ID, page.Items[0].SourceEventID)
 	assert.Contains(t, page.Items[0].Message, before.ID.String())
 	require.NoError(t, fixture.handle.Close())
 	handle, err := db.Open(t.Context(), db.Config{Directory: fixture.directory})
@@ -235,10 +238,13 @@ func TestNativeChildCancellationReplacesInterruptedClassification(
 	assert.True(t, requested)
 	assert.Equal(t, models.AgentRunStateCancelled, run.State)
 	assert.Equal(t, TurnFailureCancelled, run.FailureClassification)
+	assert.Empty(t, run.FailureDetail,
+		"the interruption's detail does not describe a cancellation")
 	stored, err := fixture.store.GetAgentRun(t.Context(), fixture.sessionID,
 		run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, TurnFailureCancelled, stored.FailureClassification)
+	assert.Empty(t, stored.FailureDetail)
 	page, err := fixture.store.ListAgentRunEvents(t.Context(),
 		fixture.sessionID, run.ID, ListAgentRunEventsOptions{})
 	require.NoError(t, err)
@@ -250,4 +256,30 @@ func TestNativeChildCancellationReplacesInterruptedClassification(
 	require.NotNil(t, terminal.FailureClassification)
 	assert.Equal(t, TurnFailureCancelled,
 		string(*terminal.FailureClassification))
+}
+
+func TestNativeChildCancellationEndsDescendantsBeforeTheirParents(
+	t *testing.T,
+) {
+	t.Parallel()
+	fixture := newExecutionFixture(t)
+	child := executionChildForTest(t, fixture, fixture.root)
+	executionChildForTest(t, fixture, child)
+	_, requested, err := fixture.store.RequestAgentRunCancellation(
+		t.Context(), fixture.sessionID, *child.AgentRunID)
+	require.NoError(t, err)
+	require.True(t, requested)
+
+	// The grandchild's report reached the child while it was still open, so
+	// the child's cancellation accounted for it as an unread message.
+	page, err := fixture.store.ListAgentRunEvents(t.Context(),
+		fixture.sessionID, *child.AgentRunID, ListAgentRunEventsOptions{})
+	require.NoError(t, err)
+
+	types := make([]string, 0, len(page.Items))
+	for _, event := range page.Items {
+		types = append(types, event.EventType)
+	}
+
+	assert.Contains(t, types, EventTypeAgentRunMessageUndelivered)
 }

@@ -323,8 +323,8 @@ func recoverInterruptedModelRuns(
 	return nil
 }
 
-// closeHandleAfter releases the database when assembly failed, joining any
-// close failure onto the original error rather than hiding either.
+// closeHandleAfter releases the database when assembly failed. A close
+// failure is only logged, so the caller gets the error that failed assembly.
 func closeHandleAfter(
 	ctx context.Context,
 	handle *db.Handle,

@@ -4,7 +4,7 @@ Peen reads its deployment settings from environment variables once, at startup, 
 
 ## Adding or changing a setting
 
-- Name it `PEEN_<SETTING>` in `UPPER_SNAKE_CASE`. `LOG_LEVEL`, `LOG_FORMAT`, and `LOG_ADD_SOURCE` are the exceptions, owned by the logging library.
+- Name it `PEEN_<SETTING>` in `UPPER_SNAKE_CASE`. `LOG_LEVEL`, `LOG_FORMAT`, and `LOG_ADD_SOURCE` are the exceptions, owned by the logging library, and so is `RUNNER_SHUTDOWNTIMEOUT`, owned by the Servicepack runner. The runner reads that one itself, so `cmd/init.go` gives it Peen's default with `os.LookupEnv` and `os.Setenv` instead of a `config.Config` field, and an operator value always wins.
 - Declare it on `config.Config` with `env:"PEEN_X"` and a `default:"..."` tag, or `env:"PEEN_X,required"`. Parse with `github.com/psyb0t/gonfiguration`. Do not read `os.Getenv` for configuration.
 - Validate ranges, formats, and cross-field rules in `Validate`, so a mistake fails at startup instead of mid-turn.
 - Pick defaults that are safe: loopback listeners, `info` logging, conservative limits.

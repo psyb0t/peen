@@ -3,13 +3,17 @@
 // One worker talks to its controller over one Unix socket. It registers with
 // the credential its controller issued, asks for the durable records it needs,
 // submits every event and state transition, and receives accepted work and
-// cancellation. The controller validates the session and generation on every
-// frame, writes each record to SQLite before publishing it, and answers with
-// the durable result.
+// cancellation. The controller checks the session on every call, writes each
+// record to SQLite before publishing it, and answers with the durable result.
+// The calls that create or recover agent runs, record a turn's worker
+// generation, or reach the workflow store also check the generation that
+// registered on the connection. For every other call, the generation fence is
+// that the supervisor closes a replaced worker's listener, which disconnects
+// it.
 //
 // The worker has no generic control API credential. It cannot read, write, or
-// affect another session, because its socket is bound to one session and every
-// frame is checked against the generation that registered on it.
+// affect another session, because its socket is bound to one session and
+// every call is checked against that session.
 package protocol
 
 import (

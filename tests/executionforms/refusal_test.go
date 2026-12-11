@@ -58,8 +58,6 @@ func TestExecutionFormsRefuseControlBesideADockerDaemon(t *testing.T) {
 		stateDirectory:  state.stateDirectory,
 		workspace:       state.workspace,
 		workerSocketDir: state.workerSocketDir,
-		apiAddress:      reserveLoopbackAddress(t),
-		metricsAddress:  reserveLoopbackAddress(t),
 		provider:        provider,
 		apiToken:        executionFormsAPIToken,
 		environment:     []string{executionFormsControlDefaultSetting},
@@ -124,8 +122,6 @@ func TestExecutionFormsRefuseToStartOnInvalidSelection(t *testing.T) {
 				stateDirectory:  state.stateDirectory,
 				workspace:       state.workspace,
 				workerSocketDir: state.workerSocketDir,
-				apiAddress:      reserveLoopbackAddress(t),
-				metricsAddress:  reserveLoopbackAddress(t),
 				provider:        provider,
 				apiToken:        executionFormsAPIToken,
 				environment:     tc.environment,
@@ -188,7 +184,7 @@ func assertRefusalExit(t *testing.T, waitErr error) {
 func assertNotReady(t *testing.T, process *runningPeen) {
 	t.Helper()
 
-	client := &http.Client{Timeout: executionFormsPollInterval}
+	client := &http.Client{Timeout: executionFormsRequestTimeout}
 	status, _, err := fetchURL(
 		t.Context(),
 		client,

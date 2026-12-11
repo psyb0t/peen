@@ -73,9 +73,17 @@ type File struct {
 	FilePath string `json:"file_path"`
 }
 
+//nolint:tagliatelle // Telegram defines these wire fields.
 type apiResponse struct {
-	OK     bool            `json:"ok"`
-	Result json.RawMessage `json:"result"`
+	OK         bool                `json:"ok"`
+	Result     json.RawMessage     `json:"result"`
+	ErrorCode  int                 `json:"error_code,omitempty"`
+	Parameters *responseParameters `json:"parameters,omitempty"`
+}
+
+//nolint:tagliatelle // Telegram defines these wire fields.
+type responseParameters struct {
+	RetryAfter int `json:"retry_after,omitempty"`
 }
 
 //nolint:tagliatelle // Telegram defines these wire fields.

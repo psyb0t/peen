@@ -51,8 +51,6 @@ func TestExecutionFormsServeATurnWithTheDefaultAgent(t *testing.T) {
 		stateDirectory:  state.stateDirectory,
 		workspace:       state.workspace,
 		workerSocketDir: state.workerSocketDir,
-		apiAddress:      reserveLoopbackAddress(t),
-		metricsAddress:  reserveLoopbackAddress(t),
 		provider:        provider,
 		apiToken:        executionFormsAPIToken,
 		unsetAgent:      true,
@@ -99,8 +97,6 @@ func runAuthenticatedFormScenario(t *testing.T, binary string) {
 		stateDirectory:  state.stateDirectory,
 		workspace:       state.workspace,
 		workerSocketDir: state.workerSocketDir,
-		apiAddress:      reserveLoopbackAddress(t),
-		metricsAddress:  reserveLoopbackAddress(t),
 		provider:        provider,
 		apiToken:        executionFormsAPIToken,
 	})
@@ -139,8 +135,6 @@ func runAuthenticatedFormScenario(t *testing.T, binary string) {
 		stateDirectory:  state.stateDirectory,
 		workspace:       state.workspace,
 		workerSocketDir: state.workerSocketDir,
-		apiAddress:      reserveLoopbackAddress(t),
-		metricsAddress:  reserveLoopbackAddress(t),
 		provider:        provider,
 		apiToken:        executionFormsAPIToken,
 	})
@@ -185,8 +179,6 @@ func runUnauthenticatedFormScenario(t *testing.T, binary string) {
 		stateDirectory:  state.stateDirectory,
 		workspace:       state.workspace,
 		workerSocketDir: state.workerSocketDir,
-		apiAddress:      reserveLoopbackAddress(t),
-		metricsAddress:  reserveLoopbackAddress(t),
 		provider:        provider,
 	})
 	t.Cleanup(func() { process.stop(t) })

@@ -81,26 +81,6 @@ func (c *Client) SendMessage(
 func (c *Client) SendDocument(
 	ctx context.Context, chatID int64, name string, data []byte,
 ) (Message, error) {
-	return c.sendUpload(ctx, chatID, name, data, fieldDocument)
-}
-
-func (c *Client) SendPhoto(
-	ctx context.Context, chatID int64, name string, data []byte,
-) (Message, error) {
-	if len(data) == 0 {
-		return Message{}, invalidInput()
-	}
-
-	if len(data) > maxPhotoBytes {
-		return Message{}, sizeFailure()
-	}
-
-	return c.sendUpload(ctx, chatID, name, data, fieldPhoto)
-}
-
-func (c *Client) sendUpload(
-	ctx context.Context, chatID int64, name string, data []byte, field string,
-) (Message, error) {
 	if chatID == 0 || !validFilename(name) {
 		return Message{}, invalidInput()
 	}
@@ -109,17 +89,13 @@ func (c *Client) sendUpload(
 		return Message{}, sizeFailure()
 	}
 
-	body, contentType, err := uploadBody(chatID, name, data, field)
+	body, contentType, err := uploadBody(chatID, name, data)
 	if err != nil {
 		return Message{}, err
 	}
 
-	method := methodSendDocument
-	if field == fieldPhoto {
-		method = methodSendPhoto
-	}
-
-	result, err := c.call(ctx, method, body, contentType, regularTimeout)
+	result, err := c.call(ctx, methodSendDocument, body, contentType,
+		regularTimeout)
 	if err != nil {
 		return Message{}, err
 	}
@@ -128,7 +104,7 @@ func (c *Client) sendUpload(
 }
 
 func uploadBody(
-	chatID int64, name string, data []byte, field string,
+	chatID int64, name string, data []byte,
 ) (*bytes.Buffer, string, error) {
 	body := new(bytes.Buffer)
 
@@ -138,7 +114,7 @@ func uploadBody(
 		return nil, "", invalidInput()
 	}
 
-	part, err := writer.CreateFormFile(field, name)
+	part, err := writer.CreateFormFile(fieldDocument, name)
 	if err != nil {
 		return nil, "", invalidInput()
 	}

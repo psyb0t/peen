@@ -113,19 +113,16 @@ func (e *Executor) replaceFile(
 		return WriteFileOutput{}, ctxerrors.Wrap(ErrHashRequired, path)
 	}
 
-	current, mode, err := e.readRegularFile(
-		path,
-		int64(e.Limits().MaxWriteBytes),
-	)
+	currentHash, mode, err := e.hashRegularFile(path)
 	if err != nil {
 		return WriteFileOutput{}, err
 	}
 
-	if err := e.requireObservedContent(path, current); err != nil {
+	if err := e.requireObservedHash(path, currentHash); err != nil {
 		return WriteFileOutput{}, err
 	}
 
-	if hashBytes(current) != input.ExpectedSHA256 {
+	if currentHash != input.ExpectedSHA256 {
 		return WriteFileOutput{}, ctxerrors.Wrap(ErrStaleHash, path)
 	}
 

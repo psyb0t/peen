@@ -17,8 +17,7 @@ import (
 func (e *Engine) handleMessage(
 	ctx context.Context, message telegram.Message,
 ) error {
-	command, argument, _ := strings.Cut(strings.TrimSpace(message.Text), " ")
-	argument = strings.TrimSpace(argument)
+	command, argument := splitCommand(message.Text)
 
 	if command == commandHelp {
 		return e.sendText(ctx, message.Chat.ID, helpText)
@@ -56,7 +55,7 @@ func (e *Engine) handleMessage(
 	}
 
 	text := result.Text
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		text = replyEmpty
 	}
 
@@ -189,15 +188,22 @@ func splitText(text string) []string {
 			}
 		}
 
-		chunks = append(chunks, string(remaining[:end]))
+		chunks = appendChunk(chunks, string(remaining[:end]))
 		remaining = remaining[end:]
 	}
 
-	if len(remaining) != 0 {
-		chunks = append(chunks, string(remaining))
+	return appendChunk(chunks, string(remaining))
+}
+
+// appendChunk adds chunk unless it holds only whitespace. Telegram refuses a
+// blank message, and a chunk that is only the blank run at a split point
+// carries nothing to read.
+func appendChunk(chunks []string, chunk string) []string {
+	if strings.TrimSpace(chunk) == "" {
+		return chunks
 	}
 
-	return chunks
+	return append(chunks, chunk)
 }
 
 func (e *Engine) messageRequest(

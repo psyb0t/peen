@@ -220,6 +220,14 @@ const (
 		return "installed";
 	})()`
 
+	// browserEvalSocketReopened reports whether the page opened a second
+	// socket after the drop and that socket is open.
+	browserEvalSocketReopened = `(() => {
+		const sockets = window.__peenSockets || [];
+		const last = sockets[sockets.length - 1];
+		return sockets.length >= 2 && last.readyState === WebSocket.OPEN;
+	})()`
+
 	// browserEvalDropLastSocket closes the most recently opened captured
 	// socket from the page's own side, the way a dropped connection looks to
 	// the control surface: an unexpected close it did not request itself.

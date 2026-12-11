@@ -72,6 +72,73 @@ func TestCompletionStreamsTextFinalUsageAndDone(t *testing.T) {
 	}
 }
 
+func streamedModels(t *testing.T, dependencies Dependencies, body string) []string {
+	t.Helper()
+
+	h := testHandler(t, dependencies)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, postRequest(t.Context(), body))
+	require.Equal(t, http.StatusOK, response.Code)
+
+	chunks := streamChunks(t, response.Body.String())
+	models := make([]string, 0, len(chunks))
+
+	for _, event := range chunks {
+		models = append(models, event.Model)
+	}
+
+	return models
+}
+
+// Every chunk of one completion names the model chosen when it began, the
+// final one too, and none of them is empty.
+func TestStreamChunksShareOneModel(t *testing.T) {
+	t.Parallel()
+
+	run := func(result *control.ConversationResult) runnerFunc {
+		return func(
+			_ context.Context,
+			request control.ConversationRequest,
+		) (*control.ConversationResult, error) {
+			require.NoError(t, emitText(request, result.SessionID, "Hel"))
+			require.NoError(t, emitText(request, result.SessionID, "lo"))
+
+			return result, nil
+		}
+	}
+
+	t.Run("requested model", func(t *testing.T) {
+		t.Parallel()
+
+		result := testResult()
+		result.Model = testOtherModel
+		models := streamedModels(t, testDependencies(run(result)),
+			`{"model":"`+testModel+`","stream":true,"messages":[
+			{"role":"user","content":"Hello"}]}`)
+		require.Len(t, models, 4)
+
+		for _, model := range models {
+			assert.Equal(t, testModel, model)
+		}
+	})
+
+	t.Run("no model and no default", func(t *testing.T) {
+		t.Parallel()
+
+		result := testResult()
+		dependencies := testDependencies(run(result))
+		dependencies.DefaultModel = ""
+		models := streamedModels(t, dependencies,
+			`{"stream":true,"messages":[{"role":"user","content":"Hello"}]}`)
+		require.Len(t, models, 4)
+
+		for _, model := range models {
+			assert.NotEmpty(t, model)
+			assert.Equal(t, models[0], model)
+		}
+	})
+}
+
 func streamChunks(t *testing.T, body string) []chunk {
 	t.Helper()
 

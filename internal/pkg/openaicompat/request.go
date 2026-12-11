@@ -85,24 +85,27 @@ func (h handler) mapRequest(
 		return request, problem
 	}
 
-	// A workspace's one session may already hold this exchange, so only the
-	// open that creates it receives the client's history and system messages.
-	if request.SessionID == uuid.Nil {
-		created, problem := h.mapMessages(input.Messages, true)
-		if problem != nil {
-			return request, problem
-		}
-
-		created = h.applyOptions(created, input, schema)
-		request.CreatedMessage = &created
-	}
-
 	message, problem := h.mapMessages(input.Messages, false)
 	if problem != nil {
 		return request, problem
 	}
 
 	request.Message = h.applyOptions(message, input, schema)
+
+	// A workspace's one session may already hold this exchange, so only the
+	// open that creates it reads the client's history and system messages.
+	// The history is checked then too, so a session that never reads it
+	// never refuses a request over it.
+	if request.SessionID == uuid.Nil {
+		request.CreatedMessage = func() (agent.MessageRequest, error) {
+			created, problem := h.mapMessages(input.Messages, true)
+			if problem != nil {
+				return agent.MessageRequest{}, &historyError{problem: *problem}
+			}
+
+			return h.applyOptions(created, input, schema), nil
+		}
+	}
 
 	return request, nil
 }

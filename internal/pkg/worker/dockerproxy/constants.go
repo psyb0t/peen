@@ -24,6 +24,15 @@ const (
 	// stay open as long as the client reads them.
 	readHeaderTimeout = 10 * time.Second
 
+	// idleTimeout closes a keep-alive connection that sent no request for
+	// this long. A response in flight is not idle, so streams are unaffected.
+	idleTimeout = 2 * time.Minute
+
+	// maxConnections caps the connections one proxy serves at once. The
+	// client is the agent inside the worker, so without a cap it could hold
+	// the controller's descriptors until none are left for other sessions.
+	maxConnections = 64
+
 	// maxInspectBodyBytes bounds an inspect response the proxy reads whole to
 	// redact it. A real inspect document is a few kilobytes.
 	maxInspectBodyBytes = 16 << 20

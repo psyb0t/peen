@@ -141,3 +141,7 @@ exec /app/app run`
 	// provider completions in API integration tests.
 	DefaultProviderReasoning = "integration reasoning"
 )
+
+// stateSnapshotSuffix names the scratch file a database backup writes before
+// it is copied out.
+const stateSnapshotSuffix = ".snapshot"

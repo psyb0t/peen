@@ -435,3 +435,64 @@ func assertNoAPIWebSocketEvent(t *testing.T, connection *websocket.Conn) {
 	require.True(t, isNetworkErr)
 	assert.True(t, networkErr.Timeout())
 }
+
+// webSocketReadWindow is how long one frame read waits before the test fails.
+const webSocketReadWindow = 2 * time.Minute
+
+func awaitWebSocketEvent(
+	t *testing.T,
+	connection *websocket.Conn,
+	eventType string,
+) {
+	t.Helper()
+
+	for {
+		if string(readWebSocketEvent(t, connection).Type) == eventType {
+			return
+		}
+	}
+}
+
+func readWebSocketEvent(
+	t *testing.T,
+	connection *websocket.Conn,
+) dabluveees.Event {
+	t.Helper()
+
+	require.NoError(t, connection.SetReadDeadline(
+		time.Now().Add(webSocketReadWindow),
+	))
+
+	received := dabluveees.Event{}
+	require.NoError(
+		t,
+		connection.ReadJSON(&received),
+		"no frame arrived on the session websocket within the read window",
+	)
+
+	assertValidServerFrame(t, received)
+
+	return received
+}
+
+// assertValidServerFrame fails the test, naming the frame type and the
+// validation error, when a frame the live server sent does not decode
+// through the generated wsapi.ServerEvent contract. Every test in this
+// suite reads frames through readWebSocketEvent, so this turns the whole
+// integration suite into a running contract check between the server's
+// emitters and the AsyncAPI spec.
+func assertValidServerFrame(t *testing.T, event dabluveees.Event) {
+	t.Helper()
+
+	encoded, err := json.Marshal(event)
+	require.NoError(t, err)
+
+	target := wsapi.ServerEvent{}
+	require.NoErrorf(
+		t,
+		target.UnmarshalJSON(encoded),
+		"frame type %q failed the wsapi contract: %s",
+		event.Type,
+		encoded,
+	)
+}

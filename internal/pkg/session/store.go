@@ -93,6 +93,12 @@ func (s *Store) OpenWorkspaceIdentity(
 			return ctxerrors.Wrap(err, "find workspace session")
 		}
 
+		if options.BeforeCreate != nil {
+			if err := options.BeforeCreate(); err != nil {
+				return ctxerrors.Wrap(err, "prepare workspace session")
+			}
+		}
+
 		created := s.newWorkspaceSession(canonicalWorkspace, options)
 		created.AgentSpace = agentSpace
 

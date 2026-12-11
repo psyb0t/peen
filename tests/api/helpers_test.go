@@ -3,10 +3,12 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -210,9 +212,38 @@ func framesOfType(frames []apiTestFrame, frameType string) []apiTestFrame {
 	return matching
 }
 
-// providerRequestsSince returns the completion requests the base provider
-// mock received after the first `before` of them.
-func providerRequestsSince(before int) [][]testinfra.ProviderMessage {
+// providerRequestCount counts the base provider mock's completion requests
+// whose user messages contain userMessage. The mock serves every conversation
+// of the controller, so a test counts and reads only requests of its own
+// message and a turn another test left running cannot change them.
+func providerRequestCount(userMessage string) int {
+	return len(integrationInfra.ProviderRequestsFor(userMessage))
+}
+
+// providerRequestsSince returns the requests of userMessage's conversation
+// after the first `before` of them.
+func providerRequestsSince(
+	userMessage string,
+	before int,
+) [][]testinfra.ProviderMessage {
+	return integrationInfra.ProviderRequestsFor(userMessage)[before:]
+}
+
+// providerRequestsSinceAny is providerRequestsSince for a conversation that
+// spans several messages, such as a task that was interrupted and the task
+// that resumes it. Their requests share no single user message.
+func providerRequestsSinceAny(
+	before int,
+	userMessages ...string,
+) [][]testinfra.ProviderMessage {
+	return integrationInfra.ProviderRequestsForAny(userMessages...)[before:]
+}
+
+// providerRequestsAfter returns every request the base provider mock received
+// after the first `before` of the whole log. A child agent's request carries
+// no user message of its parent's turn, so those tests read the unscoped log
+// and pick the requests they want by content.
+func providerRequestsAfter(before int) [][]testinfra.ProviderMessage {
 	return integrationInfra.ProviderRequests()[before:]
 }
 
@@ -235,12 +266,11 @@ func storedMessages(t *testing.T, sessionID uuid.UUID) []api.Message {
 	return collectAllMessages(t, sessionID)
 }
 
-// variantSessionRequest sends a body-less request for one session to a
-// variant controller.
+// variantSessionRequest sends a body-less GET for one session to a variant
+// controller.
 func variantSessionRequest(
 	t *testing.T,
 	variant *testinfra.Infra,
-	method string,
 	requestPath string,
 	sessionID uuid.UUID,
 ) *apiResponse {
@@ -249,7 +279,7 @@ func variantSessionRequest(
 	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
 	defer cancel()
 
-	request, err := http.NewRequestWithContext(ctx, method,
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		variant.APIURL(requestPath), nil)
 	require.NoError(t, err)
 
@@ -282,10 +312,10 @@ func variantMessages(
 	messages := make([]api.Message, 0)
 
 	for {
-		response := variantSessionRequest(t, variant, http.MethodGet,
+		response := variantSessionRequest(t, variant,
 			messagesPath+"?limit="+strconv.Itoa(variantMessagesPageLimit)+
 				"&order=asc&offset="+strconv.Itoa(len(messages)), sessionID)
-		requireAPIStatus(t, response, http.StatusOK)
+		requireVariantStatus(t, variant, response, http.StatusOK)
 		page := decodeResponse[api.MessagePage](t, response)
 		messages = append(messages, page.Items...)
 
@@ -370,11 +400,11 @@ func readContainerFile(t *testing.T, containerPath string) string {
 func collectAllMessages(t *testing.T, sessionID uuid.UUID) []api.Message {
 	t.Helper()
 
-	messages := make([]api.Message, 0, hostToolsMessageCount)
+	messages := make([]api.Message, 0)
 	offset := 0
 
 	for {
-		page := listMessages(t, sessionID, hostToolsPageLimit, offset, "asc")
+		page := listMessages(t, sessionID, allMessagesPageLimit, offset, "asc")
 		messages = append(messages, page.Items...)
 		offset += len(page.Items)
 
@@ -390,7 +420,7 @@ func awaitFixtureCommand(t *testing.T, command ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
 	defer cancel()
-	ticker := time.NewTicker(jobNoticePoll)
+	ticker := time.NewTicker(fixtureCommandPoll)
 	defer ticker.Stop()
 	for {
 		code, reader, err := integrationInfra.App.Exec(ctx, command)
@@ -424,4 +454,161 @@ func toolMessages(t *testing.T, sessionID uuid.UUID) []api.Message {
 
 func toolFailed(message api.Message) bool {
 	return message.IsError != nil && *message.IsError
+}
+
+const (
+	// allMessagesPageLimit is a page size small enough that collecting one
+	// transcript walks several pages.
+	allMessagesPageLimit = 3
+	// fixtureCommandPoll is the gap between checks of a fixture command.
+	fixtureCommandPoll = 200 * time.Millisecond
+)
+
+// logVariantOnFailure prints a variant controller's log when the test failed,
+// because the variant's cleanup removes it and its log holds the cause.
+func logVariantOnFailure(t *testing.T, variant *testinfra.Infra) {
+	t.Helper()
+
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(
+			context.WithoutCancel(t.Context()), requestTimeout)
+		defer cancel()
+
+		logs, err := variant.AppLogs(ctx)
+		if err != nil {
+			t.Logf("variant logs unavailable: %v", err)
+
+			return
+		}
+
+		t.Logf("variant container logs:\n%s", logs)
+	})
+}
+
+func startAPIVariant(
+	t *testing.T,
+	options testinfra.VariantOptions,
+) *testinfra.Infra {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), variantTestStartTimeout)
+	defer cancel()
+
+	variant, err := integrationInfra.StartVariant(ctx, options)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		teardown, cancelTeardown := context.WithTimeout(
+			context.Background(),
+			requestTimeout,
+		)
+		defer cancelTeardown()
+
+		require.NoError(t, variant.Teardown(teardown))
+	})
+
+	return variant
+}
+
+func openVariantSession(t *testing.T, variant *testinfra.Infra) uuid.UUID {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]string{
+		"workspace": variantTestWorkspace,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		variant.APIURL(apiBasePath+"/sessions/open"),
+		bytes.NewReader(body),
+	)
+	require.NoError(t, err)
+
+	for name, value := range authenticatedHeaders() {
+		request.Header.Set(name, value)
+	}
+
+	response, err := variant.HTTPClient().Do(request)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, response.Body.Close()) }()
+
+	opened := readAPIResponse(t, response)
+	require.Equal(t, http.StatusOK, opened.StatusCode)
+
+	session := decodeResponse[apiTestOpenedSession](t, opened)
+
+	return session.Session.ID
+}
+
+func dialVariantSession(
+	t *testing.T,
+	variant *testinfra.Infra,
+	sessionID uuid.UUID,
+) *websocket.Conn {
+	t.Helper()
+
+	endpoint, err := url.Parse(variant.APIURL(apiTestWebSocketPath))
+	require.NoError(t, err)
+
+	endpoint.Scheme = "ws"
+	query := endpoint.Query()
+	query.Set(apiTestWebSocketSessionIDParameter, sessionID.String())
+	endpoint.RawQuery = query.Encode()
+
+	dialer := apiTestWebSocketDialer()
+	connection, response, err := dialer.Dial(endpoint.String(), nil)
+	if response != nil {
+		t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
+	}
+
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	return connection
+}
+
+func variantRequest(
+	t *testing.T,
+	variant *testinfra.Infra,
+	method string,
+	requestPath string,
+	body []byte,
+) *apiResponse {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		method,
+		variant.APIURL(requestPath),
+		bytes.NewReader(body),
+	)
+	require.NoError(t, err)
+
+	for name, value := range authenticatedHeaders() {
+		if body == nil && name == headerContentType {
+			continue
+		}
+
+		request.Header.Set(name, value)
+	}
+
+	response, err := variant.HTTPClient().Do(request)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, response.Body.Close()) }()
+
+	return readAPIResponse(t, response)
 }

@@ -97,14 +97,13 @@ func (s *Store) forwardExecutionMessage(
 		return ctxerrors.Wrap(err, "read deferred source execution")
 	}
 
-	if source.State != models.ExecutionStateCompleted ||
-		source.EventCount == math.MaxInt64 {
+	if source.EventCount == math.MaxInt64 {
 		return ctxerrors.Wrap(commerr.ErrConflict,
-			"deferred source completion is unavailable")
+			"deferred source event sequence is exhausted")
 	}
 
-	if _, err := completedHookInboxWatermark(ctx, query, source); err != nil {
-		return ctxerrors.Wrap(err, "validate deferred source completion")
+	if err := validateDeferredSource(ctx, query, source); err != nil {
+		return ctxerrors.Wrap(err, "validate forwarded deferred source")
 	}
 
 	repository := query.ExecutionInboxMessage

@@ -151,3 +151,83 @@ func assertSQLiteReaderPragmas(t *testing.T, pool *sql.DB) {
 		}
 	}
 }
+
+// The slow-operation record carries pool statistics. A read waited on the
+// reader pool, so its statistics must come from that pool and not the writer.
+func TestOperationPoolFollowsTheConnectionThatServedTheStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handle, err := Open(ctx, Config{Directory: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handle.Close()) })
+	require.NotNil(t, handle.readDB)
+
+	statement := handle.GormDB.Session(&gorm.Session{NewDB: true})
+
+	statement.Statement.ConnPool = handle.readDB
+	assert.Same(t, handle.readDB, operationPool(statement, handle.sqlDB))
+
+	statement.Statement.ConnPool = handle.sqlDB
+	assert.Same(t, handle.sqlDB, operationPool(statement, handle.sqlDB))
+
+	transaction, err := handle.sqlDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	statement.Statement.ConnPool = transaction
+	assert.Same(t, handle.sqlDB, operationPool(statement, handle.sqlDB))
+	require.NoError(t, transaction.Rollback())
+}
+
+// A read waits on the reader pool, so the slow-operation record must carry
+// that pool's wait count, not the writer's.
+func TestSlowReadReportsTheReaderPoolStatistics(t *testing.T) {
+	var output bytes.Buffer
+
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output,
+		&slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	ctx := t.Context()
+	handle, err := Open(ctx, Config{Directory: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handle.Close()) })
+	require.NotNil(t, handle.readDB)
+
+	// One reader connection, held, with one caller waiting for it.
+	handle.readDB.SetMaxOpenConns(1)
+
+	held, err := handle.readDB.Conn(ctx)
+	require.NoError(t, err)
+
+	waiting := make(chan struct{})
+
+	go func() {
+		defer close(waiting)
+
+		conn, connErr := handle.readDB.Conn(ctx)
+		if connErr == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	require.Eventually(t, func() bool {
+		return handle.readDB.Stats().WaitCount == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	output.Reset()
+	database := handle.GormDB.Session(&gorm.Session{NewDB: true}).
+		WithContext(ctx)
+	database.Statement.Table = (models.Session{}).TableName()
+	database.Statement.ConnPool = handle.readDB
+	database = database.InstanceSet(databaseMetricStartKey, databaseMetricStart{
+		operation: databaseOperationQuery,
+		startedAt: time.Now().Add(-time.Second),
+	})
+	finishDatabaseMetric(nil, handle.sqlDB, sqliteFileName)(database)
+
+	assert.Contains(t, output.String(), `"pool_wait_count":1`)
+
+	require.NoError(t, held.Close())
+	<-waiting
+}

@@ -129,6 +129,48 @@ func TestMetricsRecordsBoundedOperationFamilies(t *testing.T) {
 	)
 }
 
+// The method label comes from the client before authentication, so a client
+// that sends many invented methods must not create a series for each. The
+// standard methods keep their name and anything else is one other value.
+func TestHTTPCompletedBoundsTheMethodLabel(t *testing.T) {
+	t.Parallel()
+
+	instance := New()
+
+	standard := []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	}
+	invented := []string{"BREW", "get", "PROPFIND", "X-ANYTHING", ""}
+
+	for _, method := range append(append([]string{}, standard...),
+		invented...) {
+		instance.HTTPCompleted(method, testRoute, testStatusOK,
+			OutcomeSuccess, testDuration)
+	}
+
+	families := metricFamilies(t, instance)
+	family, ok := families["peen_http_requests_total"]
+	require.True(t, ok)
+
+	seen := map[string]float64{}
+
+	for _, metric := range family.Metric {
+		for _, label := range metric.Label {
+			if label.GetName() == labelMethod {
+				seen[label.GetValue()] += metric.GetCounter().GetValue()
+			}
+		}
+	}
+
+	for _, method := range standard {
+		assert.InDelta(t, 1, seen[method], 0, method)
+	}
+
+	assert.InDelta(t, float64(len(invented)), seen[otherHTTPMethod], 0)
+	assert.Len(t, seen, len(standard)+1)
+}
+
 func metricFamilies(t *testing.T, instance *Metrics) map[string]*dto.MetricFamily {
 	t.Helper()
 

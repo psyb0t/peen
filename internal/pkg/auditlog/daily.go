@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/psyb0t/ctxerrors"
@@ -66,9 +67,16 @@ func ConfigureWith(config Config) error {
 
 // DailyHandler writes JSON records to one UTC-day file and retains recent days.
 type DailyHandler struct {
-	state  *dailyState
-	attrs  []slog.Attr
-	groups []string
+	state *dailyState
+	// derivations holds the WithAttrs and WithGroup calls in the order they
+	// were made, because an attribute added before a group stays outside it.
+	derivations []derivation
+}
+
+// derivation is one WithAttrs call (attrs) or one WithGroup call (group).
+type derivation struct {
+	attrs []slog.Attr
+	group string
 }
 
 type dailyState struct {
@@ -77,11 +85,20 @@ type dailyState struct {
 	retention time.Duration
 	file      *os.File
 	day       time.Time
+	// remove deletes an expired file. Tests replace it.
+	remove func(path string) error
 }
 
 // NewDailyHandler creates today's file immediately so startup failures are
 // detected before the application accepts work.
 func NewDailyHandler(config Config) (*DailyHandler, error) {
+	return newDailyHandler(config, os.Remove)
+}
+
+func newDailyHandler(
+	config Config,
+	remove func(path string) error,
+) (*DailyHandler, error) {
 	config = config.withDefaults()
 	if err := config.validate(); err != nil {
 		return nil, err
@@ -90,9 +107,17 @@ func NewDailyHandler(config Config) (*DailyHandler, error) {
 	handler := &DailyHandler{state: &dailyState{
 		directory: filepath.Clean(config.Directory),
 		retention: config.Retention,
+		remove:    remove,
 	}}
-	if err := handler.state.rotate(time.Now().UTC()); err != nil {
+
+	rotated, err := handler.state.rotate(time.Now().UTC())
+	if err != nil {
 		return nil, err
+	}
+
+	if pruneErr := handler.state.pruneAfter(rotated); pruneErr != nil {
+		// Startup reports the failure, and must not leave the file open.
+		return nil, errors.Join(pruneErr, handler.Close())
 	}
 
 	return handler, nil
@@ -113,9 +138,14 @@ func (h *DailyHandler) Handle(ctx context.Context, record slog.Record) error {
 	h.state.mu.Lock()
 	defer h.state.mu.Unlock()
 
-	if err := h.state.rotate(when); err != nil {
+	// A prune failure must not cost the record that triggered the rotation,
+	// so it is reported after the record is written.
+	rotated, err := h.state.rotate(when)
+	if err != nil {
 		return err
 	}
+
+	pruneErr := h.state.pruneAfter(rotated)
 
 	var writer slog.Handler = slog.NewJSONHandler(
 		h.state.file,
@@ -124,29 +154,45 @@ func (h *DailyHandler) Handle(ctx context.Context, record slog.Record) error {
 			Level:     slog.LevelDebug,
 		},
 	)
-	for _, group := range h.groups {
-		writer = writer.WithGroup(group)
+	for _, derived := range h.derivations {
+		if derived.group != "" {
+			writer = writer.WithGroup(derived.group)
+
+			continue
+		}
+
+		writer = writer.WithAttrs(derived.attrs)
 	}
 
-	if err := writer.WithAttrs(h.attrs).Handle(ctx, record); err != nil {
+	if err := writer.Handle(ctx, record); err != nil {
 		return ctxerrors.Wrap(err, "write audit log record")
 	}
 
-	return nil
+	return pruneErr
 }
 
 // WithAttrs returns a derived handler with the attributes on each record.
 func (h *DailyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	derived := *h
-	derived.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	derived.derivations = append(
+		append([]derivation(nil), h.derivations...),
+		derivation{attrs: attrs},
+	)
 
 	return &derived
 }
 
 // WithGroup returns a derived handler with the group on each record.
 func (h *DailyHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+
 	derived := *h
-	derived.groups = append(append([]string(nil), h.groups...), name)
+	derived.derivations = append(
+		append([]derivation(nil), h.derivations...),
+		derivation{group: name},
+	)
 
 	return &derived
 }
@@ -203,28 +249,27 @@ func (c Config) validate() error {
 	return nil
 }
 
-func (s *dailyState) rotate(when time.Time) error {
+// rotate switches to the file for the day when it is not open yet, and
+// reports whether it did. Pruning is the caller's separate step, so a prune
+// failure cannot take the record that triggered the rotation with it.
+func (s *dailyState) rotate(when time.Time) (bool, error) {
 	day := utcDay(when)
 	if s.file != nil && s.day.Equal(day) {
-		return nil
+		return false, nil
 	}
 
-	if err := os.MkdirAll(s.directory, directoryMode); err != nil {
-		return ctxerrors.Wrap(err, "create audit log directory")
+	if mkdirErr := os.MkdirAll(s.directory, directoryMode); mkdirErr != nil {
+		return false, ctxerrors.Wrap(mkdirErr, "create audit log directory")
 	}
 
 	path := filepath.Join(s.directory, day.Format(dailyFilenameLayout))
-	if err := validateLogPath(path); err != nil {
-		return err
+	if validateErr := validateLogPath(path); validateErr != nil {
+		return false, validateErr
 	}
 
-	file, err := os.OpenFile(
-		path,
-		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
-		fileMode,
-	)
+	file, err := openLogFile(path)
 	if err != nil {
-		return ctxerrors.Wrap(err, "open audit log file")
+		return false, err
 	}
 
 	previous := s.file
@@ -233,15 +278,48 @@ func (s *dailyState) rotate(when time.Time) error {
 
 	if previous != nil {
 		if closeErr := previous.Close(); closeErr != nil {
-			return ctxerrors.Wrap(closeErr, "close rotated audit log file")
+			return false, ctxerrors.Wrap(
+				closeErr,
+				"close rotated audit log file",
+			)
 		}
 	}
 
-	if err := s.prune(day); err != nil {
-		return err
+	return true, nil
+}
+
+// openLogFile opens path for append without following a symlink, then checks
+// the opened descriptor is a regular file. The check on the path alone leaves
+// a window between the check and the open.
+func openLogFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(
+		path,
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW,
+		fileMode,
+	)
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "open audit log file")
 	}
 
-	return nil
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(
+			ctxerrors.Wrap(err, "inspect audit log file"),
+			file.Close(),
+		)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(
+			ctxerrors.Wrap(
+				commerr.ErrValidationFailed,
+				"audit log path is not a regular file",
+			),
+			file.Close(),
+		)
+	}
+
+	return file, nil
 }
 
 func validateLogPath(path string) error {
@@ -265,6 +343,16 @@ func validateLogPath(path string) error {
 	return nil
 }
 
+// pruneAfter prunes the files the open day no longer retains when the
+// rotation just switched to it.
+func (s *dailyState) pruneAfter(rotated bool) error {
+	if !rotated {
+		return nil
+	}
+
+	return s.prune(s.day)
+}
+
 func (s *dailyState) prune(day time.Time) error {
 	entries, err := os.ReadDir(s.directory)
 	if err != nil {
@@ -273,6 +361,8 @@ func (s *dailyState) prune(day time.Time) error {
 
 	retentionDays := int(s.retention / retentionDay)
 	firstRetained := day.AddDate(0, 0, -(retentionDays - 1))
+
+	var failures []error
 
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
@@ -285,12 +375,15 @@ func (s *dailyState) prune(day time.Time) error {
 		}
 
 		path := filepath.Join(s.directory, entry.Name())
-		if removeErr := os.Remove(path); removeErr != nil {
-			return ctxerrors.Wrap(removeErr, "remove expired audit log")
+		if removeErr := s.remove(path); removeErr != nil {
+			failures = append(
+				failures,
+				ctxerrors.Wrap(removeErr, "remove expired audit log"),
+			)
 		}
 	}
 
-	return nil
+	return errors.Join(failures...)
 }
 
 func utcDay(value time.Time) time.Time {

@@ -20,10 +20,16 @@ import (
 
 // This file is project-owned. Servicepack never replaces it.
 //
-// These are the local control-client commands. Each one talks to a running
-// controller over the control HTTP API. None of them opens SQLite, builds an
-// agent runtime, resolves a workspace, or starts a second supervisor: when no
-// controller is listening they start `peen run`, which is the supervisor.
+// The `session` and `control` commands are local control clients. Each one
+// talks to a running controller over the control HTTP API. None of them opens
+// SQLite, builds an agent runtime, resolves a workspace, or starts a second
+// supervisor: when no controller is listening they start `peen run`, which is
+// the supervisor. `control status` never starts a controller.
+//
+// The other commands this file returns differ. `exec` and `system` run one
+// turn and start a controller inside their own process when none is running.
+// `config init` talks to no controller and reads no configuration. `worker`
+// runs one session's worker, which builds an agent runtime.
 
 const (
 	controlReadyTimeout = 30 * time.Second

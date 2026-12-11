@@ -34,13 +34,24 @@ const (
 	spaIndexFile      = "index.html"
 	spaAllowedMethods = "GET, HEAD"
 
+	// webSocketMaxPendingMessages bounds the message.send frames one session
+	// can have accepted and not finished. A frame past it is refused with
+	// USER_MESSAGE_QUEUE_FULL, so a client that sends faster than the session
+	// admits cannot make the controller hold an unbounded number of decoded
+	// requests.
+	webSocketMaxPendingMessages = 64
+
 	// webSocketMessageStoppedReason is logged when a stopped turn ends a
 	// WebSocket message, which is not a failure.
 	webSocketMessageStoppedReason = "turn_stopped"
 
 	serviceName          = "peen"
 	metricRouteUnmatched = "unmatched"
-	webSocketHubName     = serviceName
+
+	// metricRouteControlSurface counts every request the SPA catch-all
+	// answers, so its asset paths do not each become a series.
+	metricRouteControlSurface = "controlSurface"
+	webSocketHubName          = serviceName
 
 	headerAuthorization     = aichteeteapee.HeaderNameAuthorization
 	headerRequestID         = aichteeteapee.HeaderNameXRequestID

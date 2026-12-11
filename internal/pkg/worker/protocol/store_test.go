@@ -16,6 +16,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A worker opens its session with a createOrResume call, so the open options
+// must encode as JSON. Their controller-only BeforeCreate hook is a function,
+// which JSON cannot carry even when it is nil.
+func TestCreateOrResumeRequestEncodesTheOpenOptions(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		beforeCreate func() error
+	}{
+		{name: "no hook"},
+		{name: "hook set", beforeCreate: func() error { return nil }},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			request := CreateOrResumeRequest{
+				SessionID: uuid.New(),
+				Options: session.OpenSessionOptions{
+					RootAgent: "core:assistant", ModelID: "example/model",
+					BeforeCreate: tc.beforeCreate,
+				},
+			}
+
+			encoded, err := json.Marshal(request)
+			require.NoError(t, err)
+
+			var decoded CreateOrResumeRequest
+			require.NoError(t, json.Unmarshal(encoded, &decoded))
+			assert.Equal(t, request.SessionID, decoded.SessionID)
+			assert.Equal(t, request.Options.RootAgent,
+				decoded.Options.RootAgent)
+			assert.Equal(t, request.Options.ModelID, decoded.Options.ModelID)
+			assert.Nil(t, decoded.Options.BeforeCreate)
+		})
+	}
+}
+
 func TestStoreAdmitsOpeningNoticesAtomicallyOverRPC(t *testing.T) {
 	t.Parallel()
 	fixture := newWorkflowRPCFixture(t)

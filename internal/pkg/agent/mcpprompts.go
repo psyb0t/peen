@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/elelem"
@@ -26,6 +28,10 @@ const (
 	// it cannot be shown.
 	mcpPromptImageFormat = "[image (%s, %d bytes) from the prompt is not shown]"
 	mcpPromptPartFormat  = "[%s content from the prompt is not shown]"
+
+	// mcpPromptMaxLabelBytes caps the server-written media type or part type
+	// a note repeats. A real one is a short MIME type.
+	mcpPromptMaxLabelBytes = 100
 
 	//nolint:lll // One model-facing description.
 	listMCPPromptsDescription = "Lists the prompts the connected MCP servers offer: reusable instructions a server fills in from named arguments. Pass a prompt's name and arguments to getMcpPrompt. A server with nextCursor has more prompts: call again with that server and cursor."
@@ -139,11 +145,36 @@ func mcpPromptPartText(part elelem.Part) string {
 	case part.Type == elelem.PartTypeText:
 		return mcpTextEscaper.Replace(part.Text)
 	case part.Type == elelem.PartTypeImage && part.Image != nil:
-		return fmt.Sprintf(mcpPromptImageFormat, part.Image.MediaType,
-			len(part.Image.Data))
+		return fmt.Sprintf(mcpPromptImageFormat,
+			mcpPromptLabel(part.Image.MediaType), len(part.Image.Data))
 	default:
-		return fmt.Sprintf(mcpPromptPartFormat, part.Type)
+		return fmt.Sprintf(mcpPromptPartFormat, mcpPromptLabel(part.Type))
 	}
+}
+
+// mcpPromptLabel makes a server-written media type or part type safe to
+// repeat inside a note: control characters become spaces, so it cannot start
+// a line of its own, it is cut to mcpPromptMaxLabelBytes on a character
+// boundary, and it is escaped like any other server text.
+func mcpPromptLabel(label string) string {
+	cleaned := strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return ' '
+		}
+
+		return character
+	}, label)
+
+	if len(cleaned) > mcpPromptMaxLabelBytes {
+		cut := mcpPromptMaxLabelBytes
+		for cut > 0 && !utf8.RuneStart(cleaned[cut]) {
+			cut--
+		}
+
+		cleaned = cleaned[:cut]
+	}
+
+	return mcpTextEscaper.Replace(cleaned)
 }
 
 // mcpPromptTools are listMcpPrompts and getMcpPrompt, offered only while a

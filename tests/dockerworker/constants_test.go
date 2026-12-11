@@ -30,6 +30,12 @@ const (
 
 	enabledValue = "true"
 
+	// existingImageGID is the Ubuntu base image's own "users" group, and
+	// missingImageGID a group the image does not have, so the entrypoint
+	// must create it before adding the worker account to it.
+	existingImageGID = 100
+	missingImageGID  = 47123
+
 	directoryMode = 0o700
 	fileMode      = 0o600
 

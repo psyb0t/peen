@@ -12,6 +12,10 @@ const (
 
 	// tagSeparator introduces a tag.
 	tagSeparator = ":"
+
+	// officialNamespace is the namespace Docker Hub gives an official image,
+	// which a bare reference leaves out.
+	officialNamespace = "library/"
 )
 
 // defaultRegistryPrefixes are the Docker Hub host forms an operator may write
@@ -69,15 +73,22 @@ func ImageRepositoryOf(reference string) string {
 }
 
 // trimDefaultRegistry drops a Docker Hub host alias, which names the same
-// repository as the bare form.
+// repository as the bare form. After an alias, the implicit `library/`
+// namespace of an official image goes too, so `docker.io/library/ubuntu` and
+// `ubuntu` compare equal.
 func trimDefaultRegistry(repository string) string {
 	for _, prefix := range defaultRegistryPrefixes {
-		if trimmed, found := strings.CutPrefix(
-			repository,
-			prefix,
-		); found {
-			return trimmed
+		trimmed, found := strings.CutPrefix(repository, prefix)
+		if !found {
+			continue
 		}
+
+		official, isOfficial := strings.CutPrefix(trimmed, officialNamespace)
+		if isOfficial && !strings.Contains(official, "/") {
+			return official
+		}
+
+		return trimmed
 	}
 
 	return repository

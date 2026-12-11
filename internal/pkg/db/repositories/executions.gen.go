@@ -273,8 +273,25 @@ func (e executionDo) Subtree(sessionID uuid.UUID, executionID uuid.UUID) (result
 	return
 }
 
-// SELECT execution.* FROM @@table AS execution
+// Search matches text inside context_json through content_blobs too,
+// because the store moves long values of that column into blobs and
+// leaves references. matching_blob holds every blob whose data contains
+// the text and every blob that refers to one of those, so a match any
+// number of references deep reaches the execution that holds the top
+// reference. The match ignores case for ASCII letters only, because
+// SQLite's built-in lower folds nothing else and no ICU extension is
+// loaded; other letters match in the case they were stored.
 //
+//	WITH RECURSIVE matching_blob(hash) AS (
+//		SELECT blob.hash FROM content_blobs AS blob
+//		WHERE @text <> ''
+//		  AND instr(lower(CAST(blob.data AS TEXT)), lower(@text)) > 0
+//		UNION
+//		SELECT parent.hash FROM content_blobs AS parent
+//		INNER JOIN matching_blob
+//		  ON instr(CAST(parent.data AS TEXT), matching_blob.hash) > 0
+//	)
+//	SELECT execution.* FROM @@table AS execution
 //	WHERE execution.session_id = @sessionID
 //	  AND (@executionID = '' OR execution.id = @executionID)
 //	  AND (@parentID = '' OR execution.parent_execution_id = @parentID)
@@ -285,6 +302,10 @@ func (e executionDo) Subtree(sessionID uuid.UUID, executionID uuid.UUID) (result
 //	  AND (@text = '' OR
 //	    instr(lower(execution.task), lower(@text)) > 0 OR
 //	    instr(lower(execution.context_json), lower(@text)) > 0 OR
+//	    EXISTS (
+//	      SELECT 1 FROM matching_blob
+//	      WHERE instr(execution.context_json, matching_blob.hash) > 0
+//	    ) OR
 //	    instr(lower(execution.pause_reason), lower(@text)) > 0 OR
 //	    EXISTS (
 //	      SELECT 1 FROM execution_events AS event
@@ -298,6 +319,8 @@ func (e executionDo) Search(sessionID uuid.UUID, executionID string, parentID st
 	var params []interface{}
 
 	var generateSQL strings.Builder
+	params = append(params, text)
+	params = append(params, text)
 	params = append(params, sessionID)
 	params = append(params, executionID)
 	params = append(params, executionID)
@@ -318,7 +341,7 @@ func (e executionDo) Search(sessionID uuid.UUID, executionID string, parentID st
 	params = append(params, text)
 	params = append(params, limit)
 	params = append(params, offset)
-	generateSQL.WriteString("SELECT execution.* FROM executions AS execution WHERE execution.session_id = ? AND (? = '' OR execution.id = ?) AND (? = '' OR execution.parent_execution_id = ?) AND (? = '' OR execution.root_execution_id = ?) AND (? = '' OR execution.state = ?) AND (? IS NULL OR execution.created_at >= ?) AND (? IS NULL OR execution.created_at < ?) AND (? = '' OR instr(lower(execution.task), lower(?)) > 0 OR instr(lower(execution.context_json), lower(?)) > 0 OR instr(lower(execution.pause_reason), lower(?)) > 0 OR EXISTS ( SELECT 1 FROM execution_events AS event WHERE event.session_id = execution.session_id AND event.execution_id = execution.id AND instr(lower(event.payload_json), lower(?)) > 0 )) ORDER BY execution.created_at DESC, execution.id DESC LIMIT ? OFFSET ? ")
+	generateSQL.WriteString("WITH RECURSIVE matching_blob(hash) AS ( SELECT blob.hash FROM content_blobs AS blob WHERE ? <> '' AND instr(lower(CAST(blob.data AS TEXT)), lower(?)) > 0 UNION SELECT parent.hash FROM content_blobs AS parent INNER JOIN matching_blob ON instr(CAST(parent.data AS TEXT), matching_blob.hash) > 0 ) SELECT execution.* FROM executions AS execution WHERE execution.session_id = ? AND (? = '' OR execution.id = ?) AND (? = '' OR execution.parent_execution_id = ?) AND (? = '' OR execution.root_execution_id = ?) AND (? = '' OR execution.state = ?) AND (? IS NULL OR execution.created_at >= ?) AND (? IS NULL OR execution.created_at < ?) AND (? = '' OR instr(lower(execution.task), lower(?)) > 0 OR instr(lower(execution.context_json), lower(?)) > 0 OR EXISTS ( SELECT 1 FROM matching_blob WHERE instr(execution.context_json, matching_blob.hash) > 0 ) OR instr(lower(execution.pause_reason), lower(?)) > 0 OR EXISTS ( SELECT 1 FROM execution_events AS event WHERE event.session_id = execution.session_id AND event.execution_id = execution.id AND instr(lower(event.payload_json), lower(?)) > 0 )) ORDER BY execution.created_at DESC, execution.id DESC LIMIT ? OFFSET ? ")
 
 	var executeSQL *gorm.DB
 	executeSQL = e.UnderlyingDB().Raw(generateSQL.String(), params...).Find(&result) // ignore_security_alert

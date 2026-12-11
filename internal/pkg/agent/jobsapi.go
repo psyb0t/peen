@@ -478,14 +478,6 @@ func pagingOptionsFromAPI(limit, offset *int32) (int, int, error) {
 	return resolvedLimit, resolvedOffset, nil
 }
 
-func pageWindow[T any](items []T, offset, limit int) []T {
-	if offset >= len(items) {
-		return nil
-	}
-
-	return items[offset:min(offset+limit, len(items))]
-}
-
 func jobSignalFromAPI(
 	signal api.JobSignalRequestSignal,
 ) (tools.JobSignal, error) {

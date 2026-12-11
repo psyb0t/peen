@@ -69,7 +69,13 @@ func startMockProvider(ctx context.Context, s *installerSuite) (*mockProvider, e
 	provider.url = base + "/v1"
 	provider.statsURL = base + "/stats"
 
-	return provider, waitForStatus(ctx, provider.statsURL, http.StatusOK)
+	if err := waitForStatus(ctx, provider.statsURL, http.StatusOK); err != nil {
+		logs, _ := docker(ctx, "logs", provider.container)
+
+		return provider, ctxerrors.Wrapf(err, "wait for the mock provider, its log:\n%s", logs)
+	}
+
+	return provider, nil
 }
 
 // completions is how many completions the provider has served.

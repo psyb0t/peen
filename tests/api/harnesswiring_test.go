@@ -3,17 +3,11 @@
 package api_test
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 	"github.com/psyb0t/aichteeteapee"
 	"github.com/psyb0t/peen/internal/pkg/harness"
 	api "github.com/psyb0t/peen/internal/pkg/http/api"
@@ -109,12 +103,12 @@ func TestAPIWorkspaceHooksInjectIntoTheWorkerTurn(t *testing.T) {
 		FinalAnswer: hooksTestFinalAnswer,
 	})
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(hooksTestMessage)
 
 	sendSessionMessage(t, connection, workspace.sessionID, hooksTestMessage)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(hooksTestMessage, before)
 	require.Len(t, requests, 2)
 
 	assert.Equal(t, "system", requests[0][0].Role)
@@ -161,7 +155,7 @@ func TestAPIHandlerBlockReachesTheWokenTurn(t *testing.T) {
 
 	awaitWebSocketEvent(t, connection, apiTestWebSocketTurnCompleted)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsAfter(before)
 	require.Len(t, requests, 1)
 
 	messages := nonSystemMessages(t, requests[0])
@@ -255,92 +249,4 @@ func TestAPIDefaultRootAgentIsTheCoreGeneralPurposeAgent(t *testing.T) {
 	prompt := variant.LastSystemPrompt()
 	assert.Contains(t, prompt, variantTestAgentBody)
 	assert.NotContains(t, prompt, variantTestCustomBody)
-}
-
-func startAPIVariant(
-	t *testing.T,
-	options testinfra.VariantOptions,
-) *testinfra.Infra {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), variantTestStartTimeout)
-	defer cancel()
-
-	variant, err := integrationInfra.StartVariant(ctx, options)
-	require.NoError(t, err)
-
-	t.Cleanup(func() {
-		teardown, cancelTeardown := context.WithTimeout(
-			context.Background(),
-			requestTimeout,
-		)
-		defer cancelTeardown()
-
-		require.NoError(t, variant.Teardown(teardown))
-	})
-
-	return variant
-}
-
-func openVariantSession(t *testing.T, variant *testinfra.Infra) uuid.UUID {
-	t.Helper()
-
-	body, err := json.Marshal(map[string]string{
-		"workspace": variantTestWorkspace,
-	})
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
-	defer cancel()
-
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		variant.APIURL(apiBasePath+"/sessions/open"),
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-
-	for name, value := range authenticatedHeaders() {
-		request.Header.Set(name, value)
-	}
-
-	response, err := variant.HTTPClient().Do(request)
-	require.NoError(t, err)
-
-	defer func() { require.NoError(t, response.Body.Close()) }()
-
-	opened := readAPIResponse(t, response)
-	require.Equal(t, http.StatusOK, opened.StatusCode)
-
-	session := decodeResponse[apiTestOpenedSession](t, opened)
-
-	return session.Session.ID
-}
-
-func dialVariantSession(
-	t *testing.T,
-	variant *testinfra.Infra,
-	sessionID uuid.UUID,
-) *websocket.Conn {
-	t.Helper()
-
-	endpoint, err := url.Parse(variant.APIURL(apiTestWebSocketPath))
-	require.NoError(t, err)
-
-	endpoint.Scheme = "ws"
-	query := endpoint.Query()
-	query.Set(apiTestWebSocketSessionIDParameter, sessionID.String())
-	endpoint.RawQuery = query.Encode()
-
-	dialer := apiTestWebSocketDialer()
-	connection, response, err := dialer.Dial(endpoint.String(), nil)
-	if response != nil {
-		t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
-	}
-
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, connection.Close()) })
-
-	return connection
 }

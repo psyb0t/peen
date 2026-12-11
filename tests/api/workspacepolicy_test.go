@@ -3,8 +3,6 @@
 package api_test
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"path"
@@ -60,7 +58,7 @@ func TestAPIRefusesAWorkspaceExposingTheStateDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			response := openVariantWorkspace(t, variant, tc.workspace)
 
-			requireAPIStatus(t, response, http.StatusForbidden)
+			requireVariantStatus(t, variant, response, http.StatusForbidden)
 			assertErrorCode(t, response, server.ErrorCodeWorkspaceNotAllowed)
 			assert.NotContains(t, string(response.Body), stateDirectory)
 		})
@@ -78,7 +76,7 @@ func TestAPIRefusesAWorkspaceExposingTheStateDirectory(t *testing.T) {
 	))
 
 	opened := openVariantWorkspace(t, variant, sibling)
-	requireAPIStatus(t, opened, http.StatusOK)
+	requireVariantStatus(t, variant, opened, http.StatusOK)
 
 	sessions := listVariantSessions(t, variant).Items
 	require.Len(t, sessions, 1)
@@ -111,43 +109,7 @@ func listVariantSessions(
 		apiBasePath+"/sessions",
 		nil,
 	)
-	requireAPIStatus(t, response, http.StatusOK)
+	requireVariantStatus(t, variant, response, http.StatusOK)
 
 	return decodeResponse[api.SessionPage](t, response)
-}
-
-func variantRequest(
-	t *testing.T,
-	variant *testinfra.Infra,
-	method string,
-	requestPath string,
-	body []byte,
-) *apiResponse {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
-	defer cancel()
-
-	request, err := http.NewRequestWithContext(
-		ctx,
-		method,
-		variant.APIURL(requestPath),
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-
-	for name, value := range authenticatedHeaders() {
-		if body == nil && name == headerContentType {
-			continue
-		}
-
-		request.Header.Set(name, value)
-	}
-
-	response, err := variant.HTTPClient().Do(request)
-	require.NoError(t, err)
-
-	defer func() { require.NoError(t, response.Body.Close()) }()
-
-	return readAPIResponse(t, response)
 }

@@ -10,6 +10,20 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/session"
 )
 
+// historyError is the problem found in the history of a request that creates
+// its workspace's session. It matches commerr.ErrValidationFailed.
+type historyError struct {
+	problem responseError
+}
+
+func (e *historyError) Error() string {
+	return e.problem.Message
+}
+
+func (e *historyError) Unwrap() error {
+	return commerr.ErrValidationFailed
+}
+
 func invalidField(field string) responseError {
 	return responseError{
 		Message: "Invalid or unsupported field: " + field + ".",
@@ -19,6 +33,11 @@ func invalidField(field string) responseError {
 }
 
 func runnerError(err error) (int, responseError) {
+	var history *historyError
+	if errors.As(err, &history) {
+		return http.StatusBadRequest, history.problem
+	}
+
 	var conflict *session.AgentSpaceConflictError
 	if errors.As(err, &conflict) {
 		return http.StatusConflict, responseError{

@@ -28,8 +28,15 @@ func TestControlSurfaceRunsTheSystemAgent(t *testing.T) {
 	waitForBrowserText(ctx, t, browserSystemLabel)
 	waitForBrowserText(ctx, t, browserCompletionPrefix)
 
+	// The follow-up's completion is held and then released, so the test ends
+	// only after the follow-up turn finished and left no work running for the
+	// next test.
+	hold := holdNextProviderCompletion(t)
 	sendBrowserMessage(ctx, t, browserSystemFollowUp)
 	waitForBrowserText(ctx, t, browserSystemFollowUp)
+	awaitProviderCompletionHold(t, hold)
+	hold.Release()
+	awaitBrowserTextCount(ctx, t, browserCompletionPrefix, 2)
 
 	assert.NotContains(t, browserText(ctx, t), browserSystemMismatch)
 	requireNamedScreenshot(ctx, t, browserSystemScreenshot)

@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/psyb0t/aichteeteapee"
 )
@@ -34,11 +33,4 @@ func handleOperationalProbe(w http.ResponseWriter, _ *http.Request) {
 		http.StatusOK,
 		operationalStatus{Status: operationalStatusOK},
 	)
-}
-
-// isOperationalPath reports whether a request targets a probe endpoint.
-func isOperationalPath(path string) bool {
-	trimmed := strings.TrimSuffix(path, "/")
-
-	return trimmed == healthzPath || trimmed == readyPath
 }

@@ -183,6 +183,95 @@ func TestCompactLeavesDocumentsAlone(t *testing.T) {
 	}
 }
 
+// A document that happens to have the envelope's shape is data. It must come
+// back from Expand(Compact(x)) exactly as it went in, never be read as a
+// document with blob references.
+func TestEnvelopeShapedDataRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "short envelope shape",
+			raw:  envelopePrefix + `"plain"` + envelopeSuffix,
+		},
+		{
+			name: "long envelope shape",
+			raw: envelopePrefix + string(encode(t, longText("data"))) +
+				envelopeSuffix,
+		},
+		{
+			name: "envelope shape naming a reference",
+			raw: envelopePrefix + referenceTo(strings.Repeat("a", hashLength)) +
+				envelopeSuffix,
+		},
+		{
+			name: "literal shape",
+			raw:  literalPrefix + `"plain"` + envelopeSuffix,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			compacted, blobs := Compact([]byte(tc.raw))
+			assert.Empty(t, blobs)
+			assert.Empty(t, References(compacted))
+
+			expanded, err := Expand(compacted,
+				func([]string) (map[string][]byte, error) {
+					t.Fatal("data must not fetch blobs")
+
+					return map[string][]byte{}, nil
+				})
+			require.NoError(t, err)
+			assert.Equal(t, tc.raw, string(expanded))
+		})
+	}
+}
+
+// referenceTo is the reference Compact writes in place of the blob named
+// hash.
+func referenceTo(hash string) string {
+	return referenceStart + hash + referenceEnd
+}
+
+// A blob that repeats one reference many times multiplies the document on
+// each layer. Expand must stop at its output bound instead of growing until
+// the process runs out of memory.
+func TestExpandStopsAtItsOutputBound(t *testing.T) {
+	t.Parallel()
+
+	const fanOut = 100
+
+	leaf := []byte(`"` + strings.Repeat("x", 1000) + `"`)
+	leafHash := hashOf(leaf)
+
+	references := make([]string, 0, fanOut)
+	for range fanOut {
+		references = append(references, referenceTo(leafHash))
+	}
+
+	spread := []byte(`[` + strings.Join(references, ",") + `]`)
+	spreadHash := hashOf(spread)
+
+	stored := map[string][]byte{leafHash: leaf, spreadHash: spread}
+	raw := []byte(envelopePrefix + referenceTo(spreadHash) + envelopeSuffix)
+
+	_, err := expandWithin(raw, memoryFetch(stored), 10_000)
+	require.ErrorIs(t, err, commerr.ErrValidationFailed)
+
+	expanded, err := expandWithin(raw, memoryFetch(stored), 1_000_000)
+	require.NoError(t, err)
+	assert.Len(t, expanded, fanOut*len(leaf)+fanOut+1)
+}
+
+// A compacted document handed to Compact again is data like any other: it is
+// stored no further and comes back from Expand byte for byte, references and
+// all, never expanded in its place.
 func TestCompactDoesNotCompactTwice(t *testing.T) {
 	t.Parallel()
 
@@ -191,7 +280,14 @@ func TestCompactDoesNotCompactTwice(t *testing.T) {
 
 	again, more := Compact(compacted)
 	assert.Empty(t, more)
-	assert.Equal(t, string(compacted), string(again))
+
+	expanded, err := Expand(again, func([]string) (map[string][]byte, error) {
+		t.Fatal("a literal must not fetch blobs")
+
+		return map[string][]byte{}, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, string(compacted), string(expanded))
 }
 
 func TestExpandPassesUncompactedDocumentsThrough(t *testing.T) {
@@ -325,4 +421,77 @@ func TestCompactKeepsAGrowingHistoryCopyBounded(t *testing.T) {
 		"all copies and their blobs must be a small part of the inline size")
 	assert.Less(t, largestRef, 2*rounds/runBoundaryModulus,
 		"runs, not single messages, are referenced")
+}
+
+// nestedChain stores layers blobs where each one is a reference to the
+// previous, and returns a compacted document that refers to the last.
+func nestedChain(layers int) ([]byte, map[string][]byte) {
+	leaf := []byte(`"leaf"`)
+	stored := map[string][]byte{hashOf(leaf): leaf}
+	top := hashOf(leaf)
+
+	for range layers - 1 {
+		data := []byte(referenceTo(top))
+		top = hashOf(data)
+		stored[top] = data
+	}
+
+	return []byte(envelopePrefix + referenceTo(top) + envelopeSuffix), stored
+}
+
+// Expand accepts exactly maxExpandDepth layers: the document that needs that
+// many must expand, and the one that needs one more must be refused.
+func TestExpandAcceptsExactlyItsDepthLimit(t *testing.T) {
+	t.Parallel()
+
+	raw, stored := nestedChain(maxExpandDepth)
+
+	expanded, err := Expand(raw, memoryFetch(stored))
+	require.NoError(t, err)
+	assert.Equal(t, `"leaf"`, string(expanded))
+
+	raw, stored = nestedChain(maxExpandDepth + 1)
+
+	_, err = Expand(raw, memoryFetch(stored))
+	require.ErrorIs(t, err, commerr.ErrValidationFailed)
+}
+
+// Compact must not write a document Expand cannot read back. Each level of a
+// nested array can add a layer of references, so a deep document is left
+// partly inline instead.
+func TestCompactNeverNestsDeeperThanExpandFollows(t *testing.T) {
+	t.Parallel()
+
+	const (
+		levels   = maxExpandDepth * 2
+		siblings = maxRunElements + 6
+	)
+
+	document := "[]"
+
+	for level := range levels {
+		elements := make([]string, 0, siblings+1)
+		elements = append(elements, document)
+
+		for index := range siblings {
+			elements = append(elements, string(encode(t,
+				fmt.Sprintf("%d-%d-%s", level, index,
+					strings.Repeat("x", 100)))))
+		}
+
+		document = "[" + strings.Join(elements, ",") + "]"
+	}
+
+	raw := []byte(document)
+	require.True(t, json.Valid(raw))
+
+	compacted, blobs := Compact(raw)
+	assert.NotEmpty(t, blobs, "the document is still compacted where it can be")
+
+	stored := map[string][]byte{}
+	storeBlobs(stored, blobs)
+
+	expanded, err := Expand(compacted, memoryFetch(stored))
+	require.NoError(t, err)
+	assert.Equal(t, string(raw), string(expanded))
 }

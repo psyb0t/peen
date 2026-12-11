@@ -18,6 +18,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The session events block's markers, as the tests read them.
+const (
+	sessionEventsOpenTag     = events.PromptOpenTag
+	sessionEventsCloseTag    = events.PromptCloseTag
+	eventElementOpen         = events.PromptElementOpen
+	eventElementClose        = events.PromptElementClose
+	sessionEventsPreamble    = events.PromptPreamble
+	sessionEventsDroppedLead = events.PromptDroppedLead
+)
+
+// sessionEventPrompt is one untrusted notice rendered as a JSON value.
+type sessionEventPrompt = events.PromptEvent
+
 func TestSessionEventInjectionKeepsNewerNotice(t *testing.T) {
 	t.Parallel()
 	fixture := newRuntimeFixture(t, elelemtest.NewScriptedDriver(

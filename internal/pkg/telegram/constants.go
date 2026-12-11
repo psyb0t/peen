@@ -9,7 +9,6 @@ const (
 const (
 	maxJSONBytes         = 2 * 1024 * 1024
 	maxUploadBytes       = 20 * 1024 * 1024
-	maxPhotoBytes        = 10 * 1024 * 1024
 	maxDownloadBytes     = 20 * 1024 * 1024
 	maxFilePathBytes     = 1024
 	maxFileIDBytes       = 1024
@@ -29,9 +28,7 @@ const (
 	methodGetUpdates   = "getUpdates"
 	methodSendMessage  = "sendMessage"
 	methodSendDocument = "sendDocument"
-	methodSendPhoto    = "sendPhoto"
 	methodGetFile      = "getFile"
 	fieldChatID        = "chat_id"
 	fieldDocument      = "document"
-	fieldPhoto         = "photo"
 )

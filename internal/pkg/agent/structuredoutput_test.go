@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/psyb0t/elelem"
 	"github.com/psyb0t/elelem/elelemtest"
+	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/http/api"
 	"github.com/psyb0t/peen/internal/pkg/metrics"
 	"github.com/psyb0t/peen/internal/pkg/session"
@@ -147,6 +148,43 @@ func TestNativeStructuredOutputAttempts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A provider failure while producing the structured output happens after the
+// turn's last round. The root execution must end failed, like a failure in any
+// round, not stay resumable with its workflow already gone: a resumed row with
+// no workflow behind it would run forever and block the session's deferred
+// work.
+func TestStructuredOutputProviderFailureFailsTheExecution(t *testing.T) {
+	t.Parallel()
+
+	// The script holds only the ordinary answer, so every structured output
+	// call after it fails the way an unavailable provider does.
+	driver := elelemtest.NewScriptedDriver(
+		elelemtest.Text("ordinary final text"),
+	)
+	base := newNativeRunnerFixtureWithOptions(t, driver,
+		func(*RuntimeOptions) {})
+	opened, err := base.store.OpenWorkspace(t.Context(), base.workspace,
+		session.OpenSessionOptions{
+			RootAgent: runtimeTestAgentName, ModelID: runtimeTestModelReference,
+		})
+	require.NoError(t, err)
+	sessionID := opened.Session.ID
+
+	_, err = base.runtime.RunMessage(t.Context(), MessageRequest{
+		SessionID:    &sessionID,
+		Message:      "produce the requested answer",
+		OutputSchema: json.RawMessage(testOutputSchema),
+	}, uuid.New(), nil)
+	require.Error(t, err)
+
+	page, err := base.store.SearchExecutions(t.Context(), sessionID,
+		session.SearchExecutionsOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, models.ExecutionStateFailed, page.Items[0].State)
+	assert.False(t, base.store.IsActive(sessionID))
 }
 
 func TestStructuredOutputHonorsTheTurnTokenBudget(t *testing.T) {

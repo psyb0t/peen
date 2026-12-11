@@ -36,7 +36,11 @@ type AdmissionTicket struct {
 	stopped       chan struct{}
 	cancellations []context.CancelFunc
 	preparing     bool
-	releaseOnce   sync.Once
+
+	// holding is set once Wait admitted this ticket. CancelPending keeps a
+	// holding or preparing ticket in line.
+	holding     bool
+	releaseOnce sync.Once
 }
 
 // NewAdmissionGate builds a gate with every session's line empty.
@@ -104,7 +108,18 @@ func (t *AdmissionTicket) Wait(ctx context.Context) error {
 
 	select {
 	case <-t.admitted:
-		return t.checkCancellation(ctx)
+		if err := t.checkCancellation(ctx); err != nil {
+			return err
+		}
+
+		// An admitted ticket keeps its place through CancelPending, so a
+		// holder that stops its own session, as the turn deadline handler
+		// does, is not overtaken while it cleans up.
+		t.gate.mutex.Lock()
+		t.holding = true
+		t.gate.mutex.Unlock()
+
+		return nil
 	case <-t.stopped:
 		return ctxerrors.Wrap(context.Canceled, "session admission stopped")
 	case <-ctx.Done():

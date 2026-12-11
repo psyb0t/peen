@@ -128,9 +128,9 @@ func (r *Runtime) cachedFileRecovery(
 	}
 
 	r.fileRecoveryActors[key] = &next
+	// The cached slice and map are only ever cloned before a change, so the
+	// caller can read them without a copy of its own.
 	recovery := next.recovery
-	recovery.reads = slices.Clone(recovery.reads)
-	recovery.readCalls = maps.Clone(recovery.readCalls)
 
 	return &recovery, nil
 }
@@ -248,8 +248,12 @@ func (r *fileRecovery) observeMessages(
 ) {
 	for _, message := range messages {
 		for _, call := range message.ToolCalls {
-			calls[call.ID] = call.Name == toolNameReadFile
-			r.readCalls[call.ID] = call.Name == toolNameReadFile
+			// Only a read call is kept: a missing ID reads as not a read,
+			// so the maps do not grow with every other tool call.
+			if call.Name == toolNameReadFile {
+				calls[call.ID] = true
+				r.readCalls[call.ID] = true
+			}
 		}
 
 		if message.Role != elelem.RoleTool {

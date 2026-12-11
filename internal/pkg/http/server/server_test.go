@@ -17,6 +17,30 @@ func TestServerBuildsItsSerbewrListener(t *testing.T) {
 	assert.NotNil(t, instance.httpServer)
 }
 
+// A server built without the turn router or the workspace file service would
+// panic on its first cancel, file request, or WebSocket message, so New
+// refuses to build it.
+func TestNewRefusesAMissingTurnRouterOrFileService(t *testing.T) {
+	complete := Dependencies{
+		Runtime:        newTestRuntime(uuid.New()),
+		Sessions:       &testSessionRegistry{},
+		Turns:          &testTurnRouter{},
+		WorkspaceFiles: testWorkspaceFileService{},
+	}
+
+	withoutTurns := complete
+	withoutTurns.Turns = nil
+
+	_, err := New(withoutTurns)
+	require.ErrorIs(t, err, ErrMissingDependency)
+
+	withoutFiles := complete
+	withoutFiles.WorkspaceFiles = nil
+
+	_, err = New(withoutFiles)
+	require.ErrorIs(t, err, ErrMissingDependency)
+}
+
 func TestServerDoesNotServeHTTPMessageSubmission(t *testing.T) {
 	sessionID := uuid.New()
 	runtime := newTestRuntime(sessionID)

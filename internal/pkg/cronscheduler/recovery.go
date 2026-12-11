@@ -41,9 +41,16 @@ func (s *Scheduler) recoverRuns(ctx context.Context) error {
 		return ctxerrors.Wrap(err, "read unfinished scheduled runs")
 	}
 
+	// A run that cannot be reconciled stays running and is tried again at
+	// the next start. It must not keep the scheduler, and so the controller,
+	// from starting.
 	for _, run := range runs {
 		if err := s.recoverRun(ctx, *run); err != nil {
-			return err
+			ctxscope.GetLogger(ctx).Warn("unfinished scheduled run kept",
+				"reason", "cron_recovery_failed",
+				"job_name", run.JobName,
+				"err", err,
+			)
 		}
 	}
 
@@ -107,8 +114,8 @@ func (s *Scheduler) watchRun(ctx context.Context, run models.CronRun) {
 	defer s.releaseJob(run.JobName)
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			ctxscope.GetLogger(ctx).Error("scheduled recovery panicked",
-				"job_name", run.JobName, "reason", reasonRecoveryPanicked)
+			logPanic(ctx, "scheduled recovery panicked", run.JobName,
+				reasonRecoveryPanicked, recovered)
 			s.finish(ctx, run, models.CronRunStateFailed,
 				cronstore.ErrorRunFailed)
 		}
@@ -123,11 +130,23 @@ func (s *Scheduler) watchRun(ctx context.Context, run models.CronRun) {
 
 		turn, err := s.options.Turns.GetTurnByRequest(ctx,
 			*run.SessionID, run.ID)
-		if err != nil {
+		// Only a turn that is gone ends the watch. Any other read failure
+		// says nothing about the turn, which may still be running.
+		if errors.Is(err, commerr.ErrNotFound) {
 			s.finish(ctx, run, models.CronRunStateFailed,
 				cronstore.ErrorRunFailed)
 
 			return
+		}
+
+		if err != nil {
+			ctxscope.GetLogger(ctx).Warn(
+				"reading the recovered scheduled turn failed, retrying",
+				"reason", reasonRecoveryReadFailed,
+				"err", err,
+			)
+
+			continue
 		}
 
 		if turn.State == models.TurnStateRunning {

@@ -123,6 +123,79 @@ func TestLoadScenarioRefusesBadInput(t *testing.T) {
 	}
 }
 
+// A kill on a send fires from a tool count, a file, or a compaction. One with
+// none of them, or with a tool range that can draw zero, would be accepted
+// and then never fire, so the scenario would pass without the kill it claims.
+func TestValidateSendRequiresAKillTrigger(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		kill    kill
+		wantErr bool
+	}{
+		{name: "no trigger", kill: kill{Target: killTargetWorker}, wantErr: true},
+		{
+			name:    "range that can draw zero",
+			kill:    kill{Target: killTargetWorker, AfterToolUsesMax: 3},
+			wantErr: true,
+		},
+		{
+			name:    "negative tool count",
+			kill:    kill{Target: killTargetWorker, AfterToolUses: -1},
+			wantErr: true,
+		},
+		{
+			name: "maximum below the minimum",
+			kill: kill{
+				Target: killTargetWorker, AfterToolUses: 5, AfterToolUsesMax: 3,
+			},
+			wantErr: true,
+		},
+		{
+			name:    "tool filter without a count",
+			kill:    kill{Target: killTargetWorker, OnTool: "readFile"},
+			wantErr: true,
+		},
+		{name: "tool count", kill: kill{Target: killTargetWorker, AfterToolUses: 1}},
+		{
+			name: "tool range",
+			kill: kill{
+				Target: killTargetWorker, AfterToolUses: 1, AfterToolUsesMax: 3,
+			},
+		},
+		{
+			name: "file",
+			kill: kill{Target: killTargetWorker, OnFile: "/tmp/kill-now"},
+		},
+		{
+			name: "compaction",
+			kill: kill{Target: killTargetWorker, OnCompaction: true},
+		},
+		{
+			name: "stop at a tool count",
+			kill: kill{Target: killTargetStop, AfterToolUses: 6},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			spec := tc.kill
+			err := validateSend(&step{Message: "hello", Kill: &spec})
+
+			if tc.wantErr {
+				require.ErrorIs(t, err, commerr.ErrValidationFailed)
+
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestLoadScenarioAcceptsAStopAtAToolCall(t *testing.T) {
 	t.Parallel()
 

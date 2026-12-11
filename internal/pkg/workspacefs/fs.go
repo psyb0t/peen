@@ -79,9 +79,16 @@ func walk(
 		return nil
 	}
 
+	// A directory that cannot be listed is reported once more. SkipDir from
+	// that call skips only this directory, as filepath.WalkDir does, and must
+	// not reach the parent's loop, where it would end the walk over siblings.
 	entries, err := reader.ReadDir(name)
 	if err != nil {
-		return visit(name, entry, err)
+		if err := visit(name, entry, err); !errors.Is(err, fs.SkipDir) {
+			return err
+		}
+
+		return nil
 	}
 
 	sort.Slice(entries, func(i, j int) bool {

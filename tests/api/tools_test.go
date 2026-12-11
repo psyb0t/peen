@@ -33,7 +33,6 @@ const (
 	// hostToolsJobExitedType is the event a finished job publishes.
 	hostToolsJobExitedType = "job.exited"
 
-	hostToolsPageLimit    = 3
 	hostToolsCommandRanBy = "host-tools-command-ran"
 
 	// hostToolsFixtureHeredoc is the quoted heredoc delimiter used to seed a

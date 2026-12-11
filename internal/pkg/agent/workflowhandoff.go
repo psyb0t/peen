@@ -94,8 +94,11 @@ func (n *nativeWorkflowRunner) handoffAdmittedExecutions(
 
 	runtime := n.dispatch.runtime
 
+	// Waking retained questions is follow-up work for the session. A failure
+	// there must not fail the turn that just finished or the worker start.
 	if err := runtime.wakeRetainedQuestions(ctx); err != nil {
-		return ctxerrors.Wrap(err, "handoff retained agent notices")
+		ctxscope.GetLogger(ctx).Warn("retained agent notices not handed off",
+			"reason", "handoff_notices_failed", "err", err)
 	}
 
 	// A notice published while the turn was ending degraded to queued, and
@@ -131,9 +134,12 @@ func (n *nativeWorkflowRunner) nudgeUnpausedExecutions(
 			hasAdmittedRoot = true
 		}
 
+		// One execution that cannot be signalled is retried by the next
+		// handoff. It must not fail the finished turn or the worker start.
 		if err := n.nudgeExecution(ctx, execution); err != nil {
-			return false, ctxerrors.Wrap(err,
-				"signal admitted workflow handoff")
+			ctxscope.GetLogger(ctx).Warn("admitted execution not signalled",
+				"reason", "handoff_signal_failed",
+				"execution_id", execution.ID.String(), "err", err)
 		}
 	}
 

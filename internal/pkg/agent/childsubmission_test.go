@@ -529,6 +529,40 @@ func TestNativeChildSubmissionCreationFailureReleasesRun(t *testing.T) {
 	assert.Len(t, page.Items, 1)
 }
 
+// A child whose execution is saved but whose workflow could not be scheduled
+// yet is recovered and run later. The parent must hear that the launch was
+// accepted, or it launches the same work a second time while the first child
+// still runs.
+func TestNativeChildSavedButUnscheduledIsReportedAsLaunched(t *testing.T) {
+	t.Parallel()
+	fixture, native, deps, ctx, lease := nativeChildParentFixture(t)
+	ctx = context.WithValue(ctx, workflowActivityLeaseContextKey{}, lease)
+	input := launchAgentInput{
+		Task: "inspect work",
+		AgentDefinition: &agentDefinitionInput{
+			Name: "retainedChild", Instructions: "inspect sources",
+		},
+	}
+	launch, err := fixture.base.runtime.prepareChildLaunch(ctx, deps, input)
+	require.NoError(t, err)
+	native.api = newWorkflowClient(
+		rootSubmissionTimeoutBackend{Backend: fixture.storage})
+
+	output, err := native.launchChild(ctx, deps, input, launch, input.Task,
+		fixture.base.runtime.messageSender(ctx))
+	require.NoError(t, err)
+
+	runs := launch.registry.List()
+	require.Len(t, runs, 1)
+	assert.Equal(t, runs[0].ID, output.AgentRunID)
+	assert.NotEqual(t, AgentRunStateFailed, runs[0].Snapshot().State)
+
+	page, err := fixture.base.store.SearchExecutions(t.Context(),
+		fixture.input.SessionID, session.SearchExecutionsOptions{})
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 2)
+}
+
 func TestNativeChildSubmissionRetryKeepsPausedIdentity(t *testing.T) {
 	t.Parallel()
 	fixture, deps, launch, run, prepared := initialChildConversationFixture(t)

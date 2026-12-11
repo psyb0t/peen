@@ -16,7 +16,7 @@ import (
 )
 
 // agentRunFeedFrameData is the live frame payload for an agent.run.* feed
-// item, exactly as docs/http-api.md documents it.
+// item, exactly as docs/websocket-api.md and api/asyncapi.yaml document it.
 type agentRunFeedFrameData struct {
 	AgentRunID       uuid.UUID       `json:"agentRunId"`
 	ParentTurnID     uuid.UUID       `json:"parentTurnId"`

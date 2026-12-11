@@ -918,7 +918,7 @@ func TestCompactionSummarizerErrorLeavesNoRow(t *testing.T) {
 		Message:   compactionUserText(compactionTurnsBeforeFirstTrigger + 1),
 		Workspace: fixture.workspace,
 	})
-	require.ErrorIs(t, err, errCompactionSummarizeFailed)
+	require.NoError(t, err)
 
 	compaction, err := fixture.store.LatestCompaction(
 		context.Background(),
@@ -952,7 +952,7 @@ func TestCompactionEmptySummaryLeavesNoRow(t *testing.T) {
 		Message:   compactionUserText(compactionTurnsBeforeFirstTrigger + 1),
 		Workspace: fixture.workspace,
 	})
-	require.ErrorIs(t, err, ErrCompactionEmptySummary)
+	require.NoError(t, err)
 
 	compaction, err := fixture.store.LatestCompaction(
 		context.Background(),
@@ -1015,7 +1015,7 @@ func TestCompactionInsufficientSummaryLeavesNoRow(t *testing.T) {
 		Message:   message,
 		Workspace: fixture.workspace,
 	})
-	require.ErrorIs(t, err, ErrCompactionInsufficient)
+	require.NoError(t, err)
 
 	compaction, err := fixture.store.LatestCompaction(
 		context.Background(),

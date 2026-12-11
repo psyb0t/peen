@@ -54,7 +54,7 @@ A Docker agent space is the isolation boundary. Use one when an agent must not s
 
 ## Workspaces that would expose Peen's own directories
 
-Peen refuses to open a workspace that is, contains, or sits inside `PEEN_STATE_DIR`, and a workspace that is or contains `PEEN_CONFIG_DIR`. The same applies to `PEEN_WORKER_SOCKET_DIR` and `PEEN_LOG_DIRECTORY` when you move them out of the state directory. The request returns `403 WORKSPACE_NOT_ALLOWED` and creates no session.
+Peen refuses to open a workspace that is, contains, or sits inside `PEEN_STATE_DIR`, and a workspace that is, contains, or sits inside `PEEN_CONFIG_DIR`. The same applies to `PEEN_WORKER_SOCKET_DIR` and `PEEN_LOG_DIRECTORY` when you move them out of the state directory. The request returns `403 WORKSPACE_NOT_ALLOWED` and creates no session.
 
 A workspace is mounted writable into its Docker worker. With a workspace root of `$HOME` and state under `~/.config/peen/state`, opening `~` or `~/.config` as a workspace would otherwise hand that worker the database with every session's transcript and every other session's worker socket. Open the project directories inside your home instead, such as `~/work/my-app`.
 

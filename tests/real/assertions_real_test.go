@@ -148,15 +148,11 @@ func assertRealHarnessJob(
 	)
 	require.NotEmpty(t, page.Jobs)
 
-	found := false
 	for _, job := range page.Jobs {
 		assert.Equal(t, realHarnessFixtureTestCommand, job.Command)
 		assert.Equal(t, service, job.Directory)
 		assert.Equal(t, int64(0), job.ExitCode)
-		found = true
 	}
-
-	assert.True(t, found)
 }
 
 // assertRealHarnessWorkerGeneration checks the durable record of the process

@@ -24,19 +24,14 @@ const (
 	maxSystemPromptFileBytes = 64 * 1024
 )
 
-// LoadSystemPrompt assembles the deployment prompt from the configuration
-// directory: the embedded default, replaced by SYSTEM.md when present, then
-// extended by APPEND_SYSTEM.md when present.
+// loadSystemPrompt assembles the deployment prompt from the configuration
+// directory: fallback, which is the embedded default for a deployment,
+// replaced by SYSTEM.md when present, then extended by APPEND_SYSTEM.md when
+// present. An empty fallback leaves the base empty when SYSTEM.md is absent.
 //
 // Both files are optional. A present one must be non-empty and within the byte
 // bound, because a deployment that meant to shape the agent and instead
 // silently shipped an empty file is worse than one that fails to start.
-func LoadSystemPrompt(configDirectory string) (string, error) {
-	return loadSystemPrompt(configDirectory, defaultSystemPrompt)
-}
-
-// loadSystemPrompt is LoadSystemPrompt with fallback in place of the embedded
-// default. An empty fallback leaves the base empty when SYSTEM.md is absent.
 func loadSystemPrompt(
 	configDirectory string,
 	fallback string,

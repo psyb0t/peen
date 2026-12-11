@@ -55,7 +55,7 @@ A hook event is a fixed point in a turn where hooks run, such as `preWriteFile`.
 | Event | When it runs | Input |
 | --- | --- | --- |
 | `preUserMessage` | While Peen builds the prompt, before the first model call. | `{"message", "workspace", "model"}` |
-| `sessionStart` | On the first turn a session ever runs, when the session has no earlier turns. | `{"created": true}` |
+| `sessionStart` | On the first turn a session ever runs, when the session has no earlier turns. A turn that failed before it started does not count, so the next turn is still the first. | `{"created": true}` |
 | `postUserMessage` | After the turn is prepared. | `{"message", "workspace", "model"}` |
 | `turnStart` | Right before `turn.started`. | `{"workspace", "model"}` |
 | `turnStop` | After a turn finishes successfully, before `turn.completed`. | `{"workspace", "model", "finishReason"}` |
@@ -82,7 +82,7 @@ The input fields mean:
 - `unitsCovered` and `messagesCovered`: how many conversation units and stored messages the summary replaces.
 - `summaryTokens`: the size of the stored summary in tokens.
 
-A turn that fails or times out runs neither `turnStop` nor `turnCancelled`. A deny on `turnStop` marks the turn failed even though the model already answered.
+A turn that fails or times out runs neither `turnStop` nor `turnCancelled`. A deny on `turnStop` does not fail the turn, because the model already answered. A message sent while `turnStop` hooks run is not added to the finishing turn. It runs as the next turn.
 
 The compaction events only run when `PEEN_COMPACTION_MODE=summarize`.
 
@@ -187,7 +187,7 @@ Run make test before you report this as done.
 </hook>
 ```
 
-A lifecycle event such as `sessionStart` has no tool, so its block has no `<tool>` line. Peen escapes `<`, `>`, and `&` in the event and tool values so they cannot close the block early. The injected text is your own configuration and is sent as written. When session events are delivered with a tool result, their `<events>` block follows the `<hook>` block as a separate block. The default system prompt tells the model that a `<hook>` block holds trusted instructions from your configuration, while `<events>` content is data. Peen labels every `<hook>` block the same way, whatever layer it came from. A workspace `hooks.yaml` is a file the agent itself can change (see [Limits](#limits)), so put instructions that must stay trusted in `PEEN_CONFIG_DIR`.
+A lifecycle event such as `sessionStart` has no tool, so its block has no `<tool>` line. Peen escapes `<`, `>`, and `&` in the event and tool values so they cannot close the block early. The injected text is your own configuration or what a hook command printed, and is sent as written, except that Peen escapes a closing `</hook` tag in it so a command that repeats file or tool text cannot end the block. When session events are delivered with a tool result, their `<events>` block follows the `<hook>` block as a separate block. The default system prompt tells the model that a `<hook>` block holds trusted instructions from your configuration, while `<events>` content is data. Peen labels every `<hook>` block the same way, whatever layer it came from. A workspace `hooks.yaml` is a file the agent itself can change (see [Limits](#limits)), so put instructions that must stay trusted in `PEEN_CONFIG_DIR`.
 
 ### `emitEvent`
 
@@ -267,14 +267,14 @@ Standard output may be empty, plain text, or this JSON object:
 }
 ```
 
-- Empty output or output that is not JSON has no effect.
+- Empty output, or text that does not start with `{`, has no effect. Output that starts with `{` must be one valid JSON object, so a truncated object, or a decision followed by more output, fails the action.
 - JSON output is read strictly. It must be an object with only `decision`, `reason`, `message`, and `events`. Any other field fails the action. Output that parses as JSON but is not an object, such as a bare number or string, also fails the action.
 - `decision` is `allow`, `deny`, or empty. `allow` and empty are the same. The action succeeds and the remaining actions still run. `allow` does not skip later checks, and no hook can override another hook's deny. A `deny` without a `reason` uses "hook command denied operation".
 - `message` is injected the same way as an `inject` action. On `deny`, `message` is ignored.
 - Each `events` entry has the same fields as an `emitEvent` action, except that the event name is spelled `type` instead of `eventType`. Here `type` is the session event name, not an action kind. Its `data` must be a JSON object. An entry whose `type` starts with `job.` or `agent.`, or whose `summary` or `data` goes over the size limits, fails the action.
 - Peen publishes the `events` before it applies the decision, so they are published even when the decision is `deny`.
 
-The action fails when the command exits non-zero, runs past its timeout, or writes more than `PEEN_MAX_HOOK_COMMAND_OUTPUT` (64 KiB) to stdout or stderr.
+A command that runs past its timeout is killed together with every process it started, so a child that keeps running does not hold the hook up. The action fails when the command exits non-zero, runs past its timeout, or writes more than `PEEN_MAX_HOOK_COMMAND_OUTPUT` (64 KiB) to stdout or stderr.
 
 ## Failures
 
@@ -285,7 +285,7 @@ A `deny`, from a `deny` action or a command's decision, always stops the operati
 | A tool's `pre<Tool>` event, `preToolUse` | Refuses the tool call. The model gets `reason` as the tool result. |
 | A tool's `post<Tool>` or `<tool>Failure` event, `postToolUse`, `toolUseFailure` | Replaces the tool's result with an error. The tool has already run, so nothing is undone. |
 | `preUserMessage`, `sessionStart`, `postUserMessage`, `turnStart` | Fails the turn before the model is called. |
-| `turnStop` | Fails the turn, even though the model already answered. |
+| `turnStop` | Nothing more. The model already answered, so the turn stays completed with its answer. |
 | `turnCancelled` | Nothing more. The turn is already cancelled. |
 | `preCompact` | Stops the compaction, and the turn fails. |
 | `postCompact` | Peen only logs it, because the summary is already stored. |

@@ -46,13 +46,13 @@ const (
 // AgentRunDefinition names whether a run's child came from a stored agent
 // file or an inline ad-hoc definition. It is an alias because it carries no
 // behavior and crosses the JSON tool boundary as a plain string.
-// surface (AgentRun, AgentRunState, AgentRunRegistry, ...) as a
-// deliberately consistent family, and to match tools.JobState/
-// tools.JobRegistry's naming shape; the stutter is a direct
-// consequence of the type also being called AgentRun*, in a package
-// named agent.
 //
-//nolint:revive // Named AgentRun* to match this file's exported
+// The name starts with AgentRun to keep this file's exported surface
+// (AgentRun, AgentRunState, AgentRunRegistry, ...) one consistent family and
+// to match the shape of tools.JobState and tools.JobRegistry. The stutter
+// comes from the type also being called AgentRun*, in a package named agent.
+//
+//nolint:revive // Named AgentRun* to match this file's exported surface.
 type AgentRunDefinition = string
 
 const (
@@ -790,6 +790,11 @@ func (r *AgentRunRegistry) Finish(
 	run.mu.Unlock()
 
 	close(run.done)
+
+	// An ended run holds no work, so its context is released with it.
+	if run.cancel != nil {
+		run.cancel()
+	}
 
 	if run.ParentAgentRunID != nil {
 		return

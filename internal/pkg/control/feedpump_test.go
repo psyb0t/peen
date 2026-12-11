@@ -347,6 +347,85 @@ func TestFeedPumpRetriesAfterAReadError(t *testing.T) {
 	assert.Equal(t, []int64{1}, sink.sequences(t))
 }
 
+// The store signals after its transaction returns, so two commits at a
+// session's start can signal in the opposite order. The pump must still start
+// from the earlier commit and deliver every row once, in order.
+func TestFeedPumpStartsFromTheEarliestOfOutOfOrderFirstSignals(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeFeedStore()
+	sessionID := uuid.New()
+	store.append(sessionID,
+		feedEvent(1, uuid.New()), feedEvent(2, uuid.New()),
+		feedEvent(3, uuid.New()), feedEvent(4, uuid.New()),
+		feedEvent(5, uuid.New()),
+	)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	var once sync.Once
+
+	store.hook = func(_ uuid.UUID, _ int64) {
+		blocked := false
+
+		once.Do(func() { blocked = true })
+
+		if blocked {
+			close(started)
+			<-release
+		}
+	}
+
+	pump := control.NewFeedPump(t.Context(), store)
+	sink := &recordingSink{}
+	pump.SetSink(sink.deliver)
+
+	// The later commit (row 5) signals first and its read begins. The earlier
+	// commit (rows 3 and 4) signals while that read is in flight.
+	pump.Signal(sessionID, 5)
+
+	select {
+	case <-started:
+	case <-time.After(feedPumpWait):
+		t.Fatal("the first read did not start")
+	}
+
+	pump.Signal(sessionID, 3)
+	close(release)
+
+	require.Eventually(t, func() bool {
+		return len(sink.sequences(t)) >= 3
+	}, 10*time.Second, time.Millisecond)
+	assert.Never(t, func() bool {
+		return len(sink.sequences(t)) != 3
+	}, feedPumpQuiet, time.Millisecond)
+	assert.Equal(t, []int64{3, 4, 5}, sink.sequences(t))
+}
+
+// A failed read does not strand the rows it covered until the session's next
+// commit: the pump retries on its own.
+func TestFeedPumpRetriesAFailedReadWithoutANewSignal(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeFeedStore()
+	sessionID := uuid.New()
+	store.append(sessionID, feedEvent(1, uuid.New()))
+	store.failOnce(sessionID, ctxerrors.Wrap(commerr.ErrFetchFailed, "boom"))
+
+	pump := control.NewFeedPump(t.Context(), store)
+	sink := &recordingSink{}
+	pump.SetSink(sink.deliver)
+
+	pump.Signal(sessionID, 1)
+
+	require.Eventually(t, func() bool {
+		return len(sink.sequences(t)) >= 1
+	}, 10*time.Second, time.Millisecond)
+	assert.Equal(t, []int64{1}, sink.sequences(t))
+	assert.Equal(t, 2, store.callCount(sessionID))
+}
+
 // A watched message's admission fires exactly once, when the pump delivers
 // the userMessage.created row for it, not before.
 func TestFeedPumpReportsAdmissionOnceOnDelivery(t *testing.T) {

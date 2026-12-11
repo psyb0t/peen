@@ -31,6 +31,24 @@ func TestStructuredRendererKeepsOnlyValidatedOutputOnStdout(t *testing.T) {
 	assert.Equal(t, "draft\n", stderr.String())
 }
 
+func TestStructuredRendererKeepsTheCompletedFrameInJSONLMode(t *testing.T) {
+	t.Parallel()
+	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	output := &structuredRenderer{
+		stdout:  stdout,
+		details: newRenderer(OutputFormatJSONL, stderr, stderr),
+	}
+	raw := `{"type":"turn.completed","data":{"model":"example/model","text":"x","output":{"answer":7}}}`
+	require.NoError(t, output.render(controlclient.TurnFrame{
+		Type: agent.EventTypeTurnCompleted,
+		Data: json.RawMessage(`{"model":"example/model","text":"x","output":{"answer":7}}`),
+		Raw:  json.RawMessage(raw + "\n"),
+	}))
+	require.NoError(t, output.finish())
+	assert.Equal(t, "{\"answer\":7}\n", stdout.String())
+	assert.Equal(t, raw+"\n", stderr.String())
+}
+
 func TestStructuredRendererReportsExhaustedAttempts(t *testing.T) {
 	t.Parallel()
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}

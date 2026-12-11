@@ -39,14 +39,8 @@ func (s *Store) resumeDeferredInput(
 		return ctxerrors.Wrap(err, "read deferred resume source")
 	}
 
-	if target.Kind != models.ExecutionKindRoot ||
-		target.State != models.ExecutionStateCompleted {
-		return ctxerrors.Wrap(commerr.ErrConflict,
-			"deferred resume source has not completed")
-	}
-
-	if _, err := completedHookInboxWatermark(ctx, tx, target); err != nil {
-		return ctxerrors.Wrap(err, "validate deferred resume completion")
+	if err := validateDeferredSource(ctx, tx, target); err != nil {
+		return ctxerrors.Wrap(err, "validate deferred resume source")
 	}
 
 	repo := tx.ExecutionInboxMessage

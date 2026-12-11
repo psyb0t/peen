@@ -91,6 +91,48 @@ func TestStoreCreateOrResumeCreatesRequestedSessionIDAtomically(t *testing.T) {
 	assert.Equal(t, 1, createdCount)
 }
 
+func TestStoreOpenWorkspaceRunsBeforeCreateOnlyWhenCreating(t *testing.T) {
+	ctx := t.Context()
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	require.NoError(t, os.Mkdir(workspace, testDirectoryMode))
+
+	handle, err := db.Open(ctx, db.Config{
+		Directory: filepath.Join(t.TempDir(), "state"),
+	})
+	require.NoError(t, err)
+	store := newTestStore(t, handle)
+
+	calls := 0
+	options := func(refusal error) OpenSessionOptions {
+		return OpenSessionOptions{
+			RootAgent: "core:assistant", ModelID: "example/model",
+			BeforeCreate: func() error {
+				calls++
+
+				return refusal
+			},
+		}
+	}
+
+	_, err = store.OpenWorkspace(ctx, workspace,
+		options(commerr.ErrValidationFailed))
+	require.ErrorIs(t, err, commerr.ErrValidationFailed)
+	assert.Equal(t, 1, calls)
+
+	created, err := store.OpenWorkspace(ctx, workspace, options(nil))
+	require.NoError(t, err)
+	assert.True(t, created.Created,
+		"the refused open left no session behind")
+	assert.Equal(t, 2, calls)
+
+	existing, err := store.OpenWorkspace(ctx, workspace,
+		options(commerr.ErrValidationFailed))
+	require.NoError(t, err, "an existing session never runs the check")
+	assert.False(t, existing.Created)
+	assert.Equal(t, created.Session.ID, existing.Session.ID)
+	assert.Equal(t, 2, calls)
+}
+
 func TestStoreOpenWorkspaceCreatesOneCanonicalDurableSession(t *testing.T) {
 	ctx := context.Background()
 	stateDirectory := filepath.Join(t.TempDir(), "state")
@@ -359,8 +401,8 @@ func TestStoreSnapshotsRecoveryAndCancellationIdentity(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, handle.Close()) })
 	session := newTestSession(ctx, t, store)
 
-	contextHash := "context-hash"
-	promptHash := "prompt-hash"
+	contextHash := ContextSnapshotHash(`[]`, "resolved")
+	promptHash := PromptSnapshotHash("prompt")
 
 	require.NoError(t, store.SaveContextSnapshot(ctx, &models.ContextSnapshot{
 		Hash:            contextHash,
@@ -494,7 +536,7 @@ func TestStoreSnapshotsRecoveryAndCancellationIdentity(t *testing.T) {
 		models.MessageRoleSystem,
 	}, roles)
 	assert.Equal(t, testWorkspace, messages.Items[0].Workspace)
-	assert.True(t, messages.Items[4].Incomplete)
+	assert.False(t, messages.Items[4].Incomplete)
 	assert.False(t, messages.Items[5].Incomplete)
 	assert.Equal(t, defaultToolCallsJSON, messages.Items[0].ToolCallsJSON)
 
@@ -561,7 +603,7 @@ func TestStoreRecoverInterruptedReplaysTheTurnInCompletedHistory(
 	require.Len(t, allMessages.Items, 3)
 	assert.False(t, allMessages.Items[0].Incomplete)
 	assert.Equal(t, "completed before interruption", allMessages.Items[0].Content)
-	assert.True(t, allMessages.Items[1].Incomplete)
+	assert.False(t, allMessages.Items[1].Incomplete)
 	assert.Equal(t, "interrupted turn message", allMessages.Items[1].Content)
 	assert.False(t, allMessages.Items[2].Incomplete)
 }

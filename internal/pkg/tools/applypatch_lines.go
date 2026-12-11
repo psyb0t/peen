@@ -39,22 +39,47 @@ func applyPatchHunks(content []byte, hunks []patchHunk) ([]byte, error) {
 			hunk.lines,
 			lineEnding,
 		)
-		if matchIndex+oldCount == len(lines) && len(lines) > 0 &&
-			lines[len(lines)-1].ending == "" && len(replacement) > 0 {
-			for lineIndex := range replacement[:len(replacement)-1] {
-				if replacement[lineIndex].ending == "" {
-					replacement[lineIndex].ending = lineEnding
-				}
-			}
-
-			replacement[len(replacement)-1].ending = ""
-		}
+		keepMissingFinalNewline(lines, matchIndex, oldCount, replacement,
+			lineEnding)
 
 		lines = replacePatchLines(lines, matchIndex, oldCount, replacement)
 		cursor = matchIndex + len(replacement)
 	}
 
 	return joinPatchSourceLines(lines), nil
+}
+
+// keepMissingFinalNewline fixes the line endings of a replacement that ends
+// at the last line of a file with no final newline: the file still ends
+// without one, and every other line keeps an ending. Lines added after the
+// last line start a line of their own, so the old last line gets the ending.
+func keepMissingFinalNewline(
+	lines []patchSourceLine,
+	matchIndex, oldCount int,
+	replacement []patchSourceLine,
+	lineEnding string,
+) {
+	endsWithoutNewline := matchIndex+oldCount == len(lines) &&
+		len(lines) > 0 && lines[len(lines)-1].ending == ""
+	if !endsWithoutNewline {
+		return
+	}
+
+	if oldCount == 0 && matchIndex > 0 {
+		lines[matchIndex-1].ending = lineEnding
+	}
+
+	if len(replacement) == 0 {
+		return
+	}
+
+	for lineIndex := range replacement[:len(replacement)-1] {
+		if replacement[lineIndex].ending == "" {
+			replacement[lineIndex].ending = lineEnding
+		}
+	}
+
+	replacement[len(replacement)-1].ending = ""
 }
 
 func splitPatchSourceLines(content []byte) []patchSourceLine {

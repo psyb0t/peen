@@ -146,10 +146,13 @@ func decodeDeferredRoot(
 			"deferred root source or input is missing")
 	}
 
+	// Input deferred behind a root that failed runs the same as input behind
+	// one that completed: neither root runs it itself.
 	if source.Kind != models.ExecutionKindRoot ||
-		source.State != models.ExecutionStateCompleted {
+		(source.State != models.ExecutionStateCompleted &&
+			source.State != models.ExecutionStateFailed) {
 		return nil, ctxerrors.Wrap(commerr.ErrConflict,
-			"deferred root source has not completed")
+			"deferred root source has not ended")
 	}
 
 	var conversation workflowConversation

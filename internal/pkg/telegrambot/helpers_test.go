@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/peen/internal/pkg/config"
 	"github.com/psyb0t/peen/internal/pkg/control"
 	"github.com/psyb0t/peen/internal/pkg/db"
@@ -24,6 +25,10 @@ type fakeClient struct {
 	downloads map[string][]byte
 	polls     chan int64
 	queued    []telegram.Update
+
+	// skipFailures fails that many startup requests for queued updates, as
+	// Telegram does while the network is still coming up.
+	skipFailures int
 }
 
 func (f *fakeClient) GetUpdates(
@@ -37,6 +42,17 @@ func (f *fakeClient) GetUpdates(
 		}
 	}
 	if offset == -1 {
+		f.mutex.Lock()
+		failing := f.skipFailures > 0
+		if failing {
+			f.skipFailures--
+		}
+		f.mutex.Unlock()
+
+		if failing {
+			return nil, commerr.ErrFetchFailed
+		}
+
 		return f.queued, nil
 	}
 	<-ctx.Done()
@@ -85,6 +101,7 @@ type botFixture struct {
 	seen      chan control.ConversationRequest
 	block     bool
 	runErr    error
+	answer    *string
 }
 
 func newBotFixture(t *testing.T) *botFixture {
@@ -143,9 +160,14 @@ func (f *botFixture) Run(ctx context.Context,
 		return nil, f.runErr
 	}
 
+	text := "Answer"
+	if f.answer != nil {
+		text = *f.answer
+	}
+
 	return &control.ConversationResult{
 		SessionID: input.SessionID,
-		Text:      "Answer", State: api.TurnStateCompleted,
+		Text:      text, State: api.TurnStateCompleted,
 	}, nil
 }
 

@@ -690,35 +690,6 @@ func TestPagingOptionsFromAPI(t *testing.T) {
 	}
 }
 
-func TestPageWindow(t *testing.T) {
-	t.Parallel()
-
-	items := []int{0, 1, 2, 3, 4}
-
-	testCases := []struct {
-		name   string
-		offset int
-		limit  int
-		want   []int
-	}{
-		{name: "first page", offset: 0, limit: 2, want: []int{0, 1}},
-		{name: "middle page", offset: 2, limit: 2, want: []int{2, 3}},
-		{name: "last partial page", offset: 4, limit: 2, want: []int{4}},
-		{name: "offset past the end", offset: 5, limit: 2, want: nil},
-		{name: "offset far past the end", offset: 99, limit: 2, want: nil},
-		{name: "limit covers everything", offset: 0, limit: 99, want: items},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := pageWindow(items, tc.offset, tc.limit)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
 func int32Ptr(value int32) *int32 {
 	return new(value)
 }

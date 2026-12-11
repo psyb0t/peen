@@ -108,7 +108,7 @@ func TestOpenRestrictsExistingFilesystemModes(t *testing.T) {
 	assert.Equal(t, sqliteFileMode, databaseInfo.Mode().Perm())
 }
 
-func TestOpenRebuildsDirectCompactionLinksAfterUpgrade(t *testing.T) {
+func TestOpenKeepsMessageCompactionLinksAfterAMigrationStepDown(t *testing.T) {
 	ctx := context.Background()
 	stateDirectory := filepath.Join(t.TempDir(), "state")
 	handle, err := Open(ctx, Config{Directory: stateDirectory})

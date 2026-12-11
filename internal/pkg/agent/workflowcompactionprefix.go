@@ -56,7 +56,7 @@ func selectWorkflowCompactionPrefix(
 	}
 
 	return 0, 0, ctxerrors.Wrap(ErrCompactionUnavailable,
-		"completed history cannot free the minimum summary room")
+		"completed history cannot free the smallest summary room")
 }
 
 // selectWorkflowPrefixRoom tries each summary room, largest first, for the

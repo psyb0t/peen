@@ -1848,7 +1848,7 @@ type MessageFailedData struct {
 	// - `TURN_CANCELLED`: the turn the message started was stopped before it completed.
 	// - `TURN_TIMEOUT`: the turn's deadline, from `timeoutSeconds` or `PEEN_TURN_TIMEOUT`, expired.
 	// - `OUTPUT_SCHEMA_INVALID`: `outputSchema` is over its byte limit, does not compile, or references an external resource.
-	// - `USER_MESSAGE_QUEUE_FULL`: the running turn's queue, or the child's inbox, already holds `PEEN_MAX_QUEUED_USER_MESSAGES` messages.
+	// - `USER_MESSAGE_QUEUE_FULL`: the running turn's queue, or the child's inbox, already holds `PEEN_MAX_QUEUED_USER_MESSAGES` messages, or the session already has 64 `message.send` frames accepted and not yet finished.
 	// - `SESSION_BUSY`: the message carries `outputSchema` or `timeoutSeconds`, which need a new turn, while the session already has one running.
 	// - `AGENT_FINISHED`: the child agent named by `to` has already ended.
 	// - `AGENT_NOT_FOUND`: the session has no child agent run with the ID `to` names.
@@ -1909,7 +1909,7 @@ func (v MessageFailedData) Validate() error {
 // - `TURN_CANCELLED`: the turn the message started was stopped before it completed.
 // - `TURN_TIMEOUT`: the turn's deadline, from `timeoutSeconds` or `PEEN_TURN_TIMEOUT`, expired.
 // - `OUTPUT_SCHEMA_INVALID`: `outputSchema` is over its byte limit, does not compile, or references an external resource.
-// - `USER_MESSAGE_QUEUE_FULL`: the running turn's queue, or the child's inbox, already holds `PEEN_MAX_QUEUED_USER_MESSAGES` messages.
+// - `USER_MESSAGE_QUEUE_FULL`: the running turn's queue, or the child's inbox, already holds `PEEN_MAX_QUEUED_USER_MESSAGES` messages, or the session already has 64 `message.send` frames accepted and not yet finished.
 // - `SESSION_BUSY`: the message carries `outputSchema` or `timeoutSeconds`, which need a new turn, while the session already has one running.
 // - `AGENT_FINISHED`: the child agent named by `to` has already ended.
 // - `AGENT_NOT_FOUND`: the session has no child agent run with the ID `to` names.

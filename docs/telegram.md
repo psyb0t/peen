@@ -6,7 +6,7 @@ nav_order: 14
 
 # Telegram bot
 
-The Telegram bot is one more door into Peen: allowlisted chats send work to coding-agent sessions and get the answers back. It is off by default. The controller polls `api.telegram.org` over HTTPS and opens no webhook listener, so it needs no public address and no Peen API token. [Configuration](configuration.md#telegram) lists every setting with its default and validation.
+The Telegram bot is one more door into Peen: allowlisted chats send work to coding-agent sessions and get the answers back. It is off by default. The controller polls `api.telegram.org` over HTTPS and opens no webhook listener, so it needs no public address and no Peen API token. Only a running controller polls. The short-lived controller `peen exec` starts for one turn does not. [Configuration](configuration.md#telegram) lists every setting with its default and validation.
 
 ## Set it up
 
@@ -39,7 +39,9 @@ Text starts a turn in the chat's session. A second request receives a busy reply
 | `/fetch <path>` | Sends one file from the chat session's workspace, up to the file limit below. In a reply to a scheduled notification, it reads that run's workspace. |
 | `/help` | Lists commands. |
 
-Documents, voice messages and photos are saved under `uploads/` with a unique sanitized filename. The caption and saved relative path become the user message. A photo also enters the message as an image, within `PEEN_MAX_IMAGES_PER_MESSAGE` and `PEEN_MAX_IMAGE_BYTES`. Files are limited by the lower of `PEEN_MAX_FILE_API_BYTES` and 20 MiB. Uploads and `/fetch` go through the [workspace file API](http-api.md#workspace-files), so absolute paths, traversal and escaping symlinks are refused.
+A command a group chat sends with the bot's name, such as `/cancel@botname`, runs like the same command without the name.
+
+Documents, voice messages and photos are saved under `uploads/` with a unique sanitized filename. The caption and saved relative path become the user message. A photo also enters the message as one image, within `PEEN_MAX_IMAGE_BYTES`. A message carries at most one photo, so `PEEN_MAX_IMAGES_PER_MESSAGE` does not apply to Telegram. Files are limited by the lower of `PEEN_MAX_FILE_API_BYTES` and 20 MiB. Uploads and `/fetch` go through the [workspace file API](http-api.md#workspace-files), so absolute paths, traversal and escaping symlinks are refused.
 
 ## Scheduled notifications
 

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/peen/internal/pkg/modeljson"
@@ -19,6 +20,12 @@ const (
 	//
 	//nolint:lll // One model-facing line.
 	numberedCutFooterFormat = "[lines %d-%d of %d; next offset %d; the rest of this window did not fit the tool result size limit]"
+
+	// numberedCutLineFooterFormat ends a result that holds only the start of
+	// one line, because that line alone is longer than the result cap.
+	//
+	//nolint:lll // One model-facing line.
+	numberedCutLineFooterFormat = "[line %d of %d was cut to fit the tool result size limit; next offset %d; to read the rest of that line, run a command that prints part of it]"
 
 	numberedFieldLastLine   = "lastLine"
 	numberedFieldNextOffset = "nextOffset"
@@ -153,7 +160,9 @@ func fitNumberedLines(
 ) (string, error) {
 	best := ""
 
-	low, high := 0, len(lines)-1
+	// A candidate keeps at least one whole line. One that keeps none would
+	// point the model back at the offset it just read.
+	low, high := 1, len(lines)-1
 	for low <= high {
 		if err := ctx.Err(); err != nil {
 			return "", ctxerrors.Wrap(err, "fit numbered result")
@@ -181,7 +190,103 @@ func fitNumberedLines(
 		best, low = candidate, middle+1
 	}
 
+	if best != "" || len(lines) == 0 {
+		return best, nil
+	}
+
+	return fitNumberedLineStart(ctx, fields, lines[0], fits)
+}
+
+// fitNumberedLineStart keeps the longest start of one line that fits, for a
+// line that does not fit whole. The result moves the model past that line
+// and says how to read the rest of it. It returns "" for a line without a
+// number, which the caller cuts like any other content.
+func fitNumberedLineStart(
+	ctx context.Context,
+	fields map[string]json.RawMessage,
+	line string,
+	fits func(string) (bool, error),
+) (string, error) {
+	number, ok := numberedLineNumber(line)
+	if !ok {
+		return "", nil
+	}
+
+	var totalLines int
+	if err := json.Unmarshal(fields["totalLines"], &totalLines); err != nil {
+		return "", ctxerrors.Wrap(err, "decode numbered total lines")
+	}
+
+	prefix, _, _ := strings.Cut(line, numberedLinePrefixEnd)
+	prefix += numberedLinePrefixEnd
+
+	best := ""
+
+	low, high := 0, len(line)-len(prefix)
+	for low <= high {
+		if err := ctx.Err(); err != nil {
+			return "", ctxerrors.Wrap(err, "fit numbered line start")
+		}
+
+		middle := low + (high-low)/workflowBinarySplitFactor
+
+		candidate, err := cutNumberedLine(fields, number, totalLines,
+			validUTF8Prefix(line[:len(prefix)+middle]))
+		if err != nil {
+			return "", err
+		}
+
+		ok, err := fits(candidate)
+		if err != nil {
+			return "", err
+		}
+
+		if !ok {
+			high = middle - 1
+
+			continue
+		}
+
+		best, low = candidate, middle+1
+	}
+
 	return best, nil
+}
+
+// cutNumberedLine describes a result that holds the start of line number.
+// lastLine names the last line delivered whole, the one before it, so file
+// recovery does not count the cut line as read; nextOffset still moves past
+// it.
+func cutNumberedLine(
+	fields map[string]json.RawMessage,
+	number, totalLines int,
+	start string,
+) (string, error) {
+	nextOffset := number + 1
+	cut := maps.Clone(fields)
+	cut[numberedFieldLastLine] = json.RawMessage(strconv.Itoa(number - 1))
+	cut[numberedFieldNextOffset] = json.RawMessage(strconv.Itoa(nextOffset))
+	cut[numberedFieldTruncated] = json.RawMessage("true")
+
+	footer := fmt.Sprintf(numberedCutLineFooterFormat,
+		number, totalLines, nextOffset)
+
+	return encodeNumberedResult(cut, []string{start, footer})
+}
+
+// validUTF8Prefix drops the bytes of a character the cut split in two. Bytes
+// that were invalid in the file already stay as they are.
+func validUTF8Prefix(text string) string {
+	for range utf8.UTFMax - 1 {
+		last, size := utf8.DecodeLastRuneInString(text)
+		if last != utf8.RuneError || size != 1 {
+			break
+		}
+
+		text = text[:len(text)-1]
+	}
+
+	return text
 }
 
 func clipNumberedResult(text string, limit int) (string, bool) {

@@ -2,6 +2,7 @@ package controlcore
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
@@ -74,18 +75,25 @@ func resumeCrashedSessions(
 
 // startCrashResume runs resumeCrashedSessions off the startup path, so a slow
 // worker launch never delays readiness. It does nothing unless the deployment
-// resumes work after a crash.
+// resumes work after a crash. The returned channel closes when the goroutine
+// has ended, so shutdown can wait for it before it stops workers.
 func startCrashResume(
 	ctx context.Context,
 	isEnabled bool,
 	lister unfinishedSessionLister,
 	workers sessionWorkerEnsurer,
-) {
+) <-chan struct{} {
+	done := make(chan struct{})
+
 	if !isEnabled {
-		return
+		close(done)
+
+		return done
 	}
 
 	go func() {
+		defer close(done)
+
 		if err := resumeCrashedSessions(ctx, lister, workers); err != nil {
 			ctxscope.GetLogger(ctx).Warn(
 				"resuming crashed work failed",
@@ -94,4 +102,27 @@ func startCrashResume(
 			)
 		}
 	}()
+
+	return done
+}
+
+// awaitCrashResume waits for startCrashResume's goroutine to end, so a launch
+// in flight cannot finish after the workers were stopped or the store closed.
+// A launch that outlasts the timeout is logged and shutdown goes on.
+func awaitCrashResume(
+	ctx context.Context,
+	done <-chan struct{},
+	timeout time.Duration,
+) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+		ctxscope.GetLogger(ctx).Warn(
+			"crash resume is still launching a worker, closing anyway",
+			"reason", "crash_resume_drain_timeout",
+		)
+	}
 }

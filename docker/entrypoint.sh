@@ -110,13 +110,20 @@ add_supplementary_groups() {
 
 	[[ -n "$gids" ]] || return 0
 
-	local gid_list=() gid group_name
+	local gid_list=() gid group_entry group_name
 	IFS=',' read -ra gid_list <<<"$gids"
 
 	for gid in "${gid_list[@]}"; do
 		require_numeric PEEN_WORKER_SUPPLEMENTARY_GIDS "$gid"
 
-		group_name="$(getent group "$gid" | cut -d: -f1)"
+		# getent exits non-zero for a group the image does not have. Under
+		# set -e and pipefail, reading it in a pipeline ended the script right
+		# there, before the group was created.
+		group_name=""
+		if group_entry="$(getent group "$gid")"; then
+			group_name="${group_entry%%:*}"
+		fi
+
 		if [[ -z "$group_name" ]]; then
 			group_name="${UNKNOWN_GROUP_PREFIX}${gid}"
 			groupadd --gid "$gid" "$group_name"

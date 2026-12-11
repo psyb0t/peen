@@ -186,7 +186,7 @@ func TestAPICancelsActiveTurn(t *testing.T) {
 		t.Fatal("provider mock did not receive the blocked completion")
 	}
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return getSession(t, sessionID).ActiveTurn
 	}, requestTimeout, 10*time.Millisecond)
 
@@ -204,7 +204,7 @@ func TestAPICancelsActiveTurn(t *testing.T) {
 	failure := awaitAPIWebSocketFailure(t, connection)
 	assert.Equal(t, server.ErrorCodeTurnCancelled, failure.Code)
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return !getSession(t, sessionID).ActiveTurn
 	}, requestTimeout, 10*time.Millisecond)
 }
@@ -230,7 +230,7 @@ func TestAPIQueuesMessageForActiveTurn(t *testing.T) {
 		t.Fatal("provider mock did not receive the active turn")
 	}
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return getSession(t, sessionID).ActiveTurn
 	}, requestTimeout, 10*time.Millisecond)
 

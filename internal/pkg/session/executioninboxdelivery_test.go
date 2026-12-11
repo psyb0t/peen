@@ -9,6 +9,7 @@ import (
 	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/peen/internal/pkg/db"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
+	"github.com/psyb0t/peen/internal/pkg/db/repositories"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -236,4 +237,51 @@ func TestDeliverExecutionMessagesRefusesStaleModelAndPausedExecution(
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, models.InboxMessageStateQueued, page.Items[0].State)
+}
+
+// Only a queued request goes into the running turn. A deferred request is
+// kept for a later turn, whatever IDs the caller names.
+func TestDeliverExecutionMessagesRefusesRowsThatAreNotQueued(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []models.InboxMessageState{
+		models.InboxMessageStateDeferred,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			fixture := newExecutionFixture(t)
+			lease := inboxTestLease(t, fixture)
+			accepted := inboxTestInput()
+			_, err := fixture.store.AcceptExecutionMessage(t.Context(),
+				fixture.root.ID, lease, accepted)
+			require.NoError(t, err)
+
+			repository := repositories.Use(fixture.handle.GormDB).
+				ExecutionInboxMessage
+			_, err = repository.WithContext(t.Context()).
+				Where(repository.RequestID.Eq(accepted.RequestID)).
+				UpdateSimple(repository.State.Value(string(state)))
+			require.NoError(t, err)
+
+			requestIDs := []uuid.UUID{accepted.RequestID}
+			claim := inboxTestClaim(t, fixture, requestIDs)
+			_, err = fixture.store.DeliverExecutionMessages(t.Context(),
+				fixture.sessionID, DeliverExecutionMessagesInput{
+					TurnLease: lease, ModelLease: claim.Lease,
+					RequestIDs: requestIDs,
+				})
+			require.ErrorIs(t, err, commerr.ErrConflict)
+
+			messages, err := fixture.store.ListMessages(t.Context(),
+				fixture.sessionID, ListMessagesOptions{})
+			require.NoError(t, err)
+			require.Len(t, messages.Items, 1,
+				"nothing but the opening message is in the transcript")
+
+			stored, err := repository.WithContext(t.Context()).
+				Where(repository.RequestID.Eq(accepted.RequestID)).First()
+			require.NoError(t, err)
+			assert.Equal(t, state, stored.State)
+		})
+	}
 }

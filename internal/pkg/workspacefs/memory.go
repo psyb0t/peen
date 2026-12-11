@@ -80,7 +80,8 @@ func (m *Memory) addParents(name string) error {
 }
 
 func (m *Memory) Open(name string) (fs.File, error) {
-	if _, err := ValidPath(name); err != nil {
+	name, err := ValidPath(name)
+	if err != nil {
 		return nil, err
 	}
 

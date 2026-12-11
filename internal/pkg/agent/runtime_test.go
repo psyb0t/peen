@@ -666,6 +666,31 @@ func (s *noticeDrainRaceStore) DrainSessionNotices(
 	return rows, nil
 }
 
+// ListSessionNotices runs the same racing hook after a read, which is how a
+// turn that reads pending notices without consuming them sees a newer notice
+// arrive right after.
+func (s *noticeDrainRaceStore) ListSessionNotices(
+	ctx context.Context,
+	sessionID uuid.UUID,
+	options session.ListSessionNoticesOptions,
+) (*session.NoticePage, error) {
+	page, err := s.Store.ListSessionNotices(ctx, sessionID, options)
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "list fixture notices")
+	}
+
+	if s.onDrained != nil {
+		after := s.onDrained
+		s.onDrained = nil
+
+		if err := after(ctx); err != nil {
+			return nil, ctxerrors.Wrap(err, "publish racing notice")
+		}
+	}
+
+	return page, nil
+}
+
 func TestDrainPendingEventsKeepsNewerNotice(t *testing.T) {
 	t.Parallel()
 	fixture := inboxTestFixture(t)

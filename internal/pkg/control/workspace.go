@@ -42,8 +42,9 @@ type ProtectedDirectories struct {
 	State []string
 
 	// Configuration directories reach every worker read-only already. A
-	// workspace may not equal or contain one, because a workspace mount is
-	// writable and would let one session rewrite the harness of every other.
+	// workspace may not equal, contain, or sit inside one, because a
+	// workspace mount is writable and would let one session rewrite the
+	// harness of every other.
 	Configuration []string
 }
 
@@ -275,8 +276,7 @@ func (p *WorkspacePolicy) refuseCanonical(canonical string) error {
 }
 
 // exposesProtected reports whether a workspace at canonical would reach a
-// protected directory: it equals or contains any of them, or sits inside a
-// state directory.
+// protected directory: it equals, contains, or sits inside any of them.
 func (p *WorkspacePolicy) exposesProtected(canonical string) bool {
 	for _, state := range p.protected.State {
 		if isSameOrBeneath(canonical, state) ||
@@ -285,8 +285,11 @@ func (p *WorkspacePolicy) exposesProtected(canonical string) bool {
 		}
 	}
 
+	// A workspace inside the configuration directory is refused too: it is a
+	// writable mount of part of the global harness, such as .agents.
 	for _, configuration := range p.protected.Configuration {
-		if isSameOrBeneath(canonical, configuration) {
+		if isSameOrBeneath(canonical, configuration) ||
+			isSameOrBeneath(configuration, canonical) {
 			return true
 		}
 	}

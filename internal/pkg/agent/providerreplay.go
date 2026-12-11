@@ -170,7 +170,8 @@ func runProviderReplay(
 		}
 
 		if err != nil {
-			return response, ctxerrors.Wrap(err, "run provider attempt")
+			return response, ctxerrors.Wrap(markProviderCall(err),
+				"run provider attempt")
 		}
 
 		return response, nil

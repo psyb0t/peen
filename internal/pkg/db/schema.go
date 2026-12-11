@@ -383,9 +383,11 @@ func normalizeSQL(text string) string {
 }
 
 // checkClauses returns every CHECK (...) clause in a CREATE TABLE statement,
-// normalized and sorted.
+// normalized and sorted. The word counts only as a whole word followed by an
+// opening parenthesis, and a clause whose parenthesis never closes is left
+// out.
 func checkClauses(createSQL string) []string {
-	upper := strings.ToUpper(createSQL)
+	upper := asciiUpper(createSQL)
 	clauses := []string{}
 	offset := 0
 
@@ -396,21 +398,16 @@ func checkClauses(createSQL string) []string {
 		}
 
 		start := offset + index
-		open := strings.Index(createSQL[start:], "(")
-		depth := 0
-		end := start + open
+		offset = start + len(checkKeyword)
 
-		for ; end < len(createSQL); end++ {
-			switch createSQL[end] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
+		open := checkClauseOpen(createSQL, start)
+		if open < 0 {
+			continue
+		}
 
-			if depth == 0 {
-				break
-			}
+		end := matchingParenthesis(createSQL, open)
+		if end < 0 {
+			break
 		}
 
 		clauses = append(clauses, normalizeSQL(createSQL[start:end+1]))
@@ -420,6 +417,68 @@ func checkClauses(createSQL string) []string {
 	sort.Strings(clauses)
 
 	return clauses
+}
+
+// asciiUpper upper-cases ASCII letters only, so indexes into the result are
+// indexes into the input.
+func asciiUpper(text string) string {
+	return strings.Map(func(char rune) rune {
+		if char >= 'a' && char <= 'z' {
+			return char - 'a' + 'A'
+		}
+
+		return char
+	}, text)
+}
+
+// checkClauseOpen returns the index of the parenthesis that opens the CHECK
+// clause whose keyword starts at start, or -1 when the keyword is part of a
+// longer word or no parenthesis follows it.
+func checkClauseOpen(createSQL string, start int) int {
+	if start > 0 && isIdentifierByte(createSQL[start-1]) {
+		return -1
+	}
+
+	index := start + len(checkKeyword)
+	for index < len(createSQL) && isSpaceByte(createSQL[index]) {
+		index++
+	}
+
+	if index >= len(createSQL) || createSQL[index] != '(' {
+		return -1
+	}
+
+	return index
+}
+
+func isSpaceByte(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\r' || char == '\n'
+}
+
+func isIdentifierByte(char byte) bool {
+	return char == '_' || char >= '0' && char <= '9' ||
+		char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+}
+
+// matchingParenthesis returns the index of the parenthesis that closes the one
+// at open, or -1 when it never closes.
+func matchingParenthesis(text string, open int) int {
+	depth := 0
+
+	for index := open; index < len(text); index++ {
+		switch text[index] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+
+		if depth == 0 {
+			return index
+		}
+	}
+
+	return -1
 }
 
 // queryStrings runs a query with bound parameters and returns its single text

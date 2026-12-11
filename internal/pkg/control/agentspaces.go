@@ -120,8 +120,12 @@ func (r *Registry) stopReconfiguredWorker(
 	ctx context.Context,
 	decision *models.SessionAgentSpaceDecision,
 ) {
+	// The move is committed, so a client that hangs up now must not leave the
+	// old worker running. The supervisor bounds the stop itself, and Ensure
+	// replaces a worker still in the old space if this stop fails.
 	if r.workers != nil {
-		if err := r.workers.Stop(ctx, decision.SessionID); err != nil {
+		stopCtx := context.WithoutCancel(ctx)
+		if err := r.workers.Stop(stopCtx, decision.SessionID); err != nil {
 			ctxscope.GetLogger(ctx).Warn(
 				"stopping the worker after reconfiguration failed",
 				"reason", "worker_stop_failed",

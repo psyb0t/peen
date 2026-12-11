@@ -24,9 +24,6 @@ import (
 // this many steps returns an opened database to an empty schema.
 const sqliteMigrationCount = 30
 
-// These tests do not call t.Parallel. Opening the store installs the generated
-// repositories as a package default, which is process-global state.
-
 // The worker architecture ships one migration sequence written in worker terms.
 // An executor table, column, or index in the applied schema would mean a stale
 // name reached a database an operator keeps.
@@ -131,7 +128,7 @@ const (
 )
 
 // The injected kind defaults to empty, and the column accepts only an empty
-// kind or skill.
+// kind, skill, or image.
 func TestSQLiteMessagesDefaultAndCheckTheInjectedKind(t *testing.T) {
 	handle := openMigratedStore(t)
 	sqlDB := handle.SQLDB()

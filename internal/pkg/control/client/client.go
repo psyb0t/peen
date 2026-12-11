@@ -169,20 +169,43 @@ func (c *Client) OpenSystemSession(
 	return opened, nil
 }
 
-// ListSessions reads one page of the controller's durable sessions.
+// ListSessions reads every durable session, following the pages until the
+// controller reports no more. The result is one page: all items, HasMore
+// false, and the limit and offset of the first request.
 func (c *Client) ListSessions(ctx context.Context) (api.SessionPage, error) {
-	page := api.SessionPage{}
-	if err := c.callJSON(
-		ctx,
-		http.MethodGet,
-		sessionsPath,
-		nil,
-		&page,
-	); err != nil {
-		return api.SessionPage{}, err
-	}
+	all := api.SessionPage{}
 
-	return page, nil
+	for {
+		page := api.SessionPage{}
+		if err := c.callJSON(
+			ctx,
+			http.MethodGet,
+			sessionsPath+"?offset="+strconv.Itoa(len(all.Items)),
+			nil,
+			&page,
+		); err != nil {
+			return api.SessionPage{}, err
+		}
+
+		if len(all.Items) == 0 {
+			all.Limit = page.Limit
+			all.Offset = page.Offset
+		}
+
+		all.Items = append(all.Items, page.Items...)
+
+		if !page.HasMore {
+			return all, nil
+		}
+
+		// A page that claims more but holds nothing would repeat forever.
+		if len(page.Items) == 0 {
+			return api.SessionPage{}, ctxerrors.Wrap(
+				commerr.ErrInvalidState,
+				"the controller reported more sessions but sent none",
+			)
+		}
+	}
 }
 
 // GetSession reads one durable session, including its feed head

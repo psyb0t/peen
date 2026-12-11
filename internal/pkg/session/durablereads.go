@@ -133,21 +133,23 @@ func (s *Store) ListEvents(
 		query = query.Order(event.Sequence.Desc(), event.ID.Desc())
 	}
 
-	items, err := query.Offset(page.offset).Limit(page.limit).Find()
+	items, hasMore, err := listReadPage(
+		page,
+		func(offset, limit int) ([]*models.Event, error) {
+			return query.Offset(offset).Limit(limit).Find()
+		},
+		"list session events",
+		"probe session event page",
+	)
 	if err != nil {
-		return nil, ctxerrors.Wrap(err, "list session events")
-	}
-
-	probe, err := query.Offset(page.offset + page.limit).Limit(1).Find()
-	if err != nil {
-		return nil, ctxerrors.Wrap(err, "probe session event page")
+		return nil, err
 	}
 
 	return &EventPage{
 		Items:   items,
 		Limit:   page.limit,
 		Offset:  page.offset,
-		HasMore: len(probe) > 0,
+		HasMore: hasMore,
 	}, nil
 }
 

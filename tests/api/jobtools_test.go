@@ -91,7 +91,7 @@ func TestAPIStopKillsForegroundCommandAndItsChild(t *testing.T) {
 	for _, pid := range pids {
 		require.Zero(t, fixtureCommandExitCode(t, "kill", "-0", pid))
 	}
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(task)
 	response := apiRequest(t, http.MethodPost, sessionCancelPath, nil,
 		withHeader(authenticatedHeaders(), headerSessionID,
 			workspace.sessionID.String()))
@@ -104,10 +104,10 @@ read -r pid name state rest < "/proc/$1/stat"
 case "$state" in Z|X) exit 0;; *) exit 1;; esac
 `, "foreground-stop", pid)
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return !getSession(t, workspace.sessionID).ActiveTurn
 	}, requestTimeout, jobNoticePoll)
-	assert.Len(t, integrationInfra.ProviderRequests(), before)
+	assert.Equal(t, before, providerRequestCount(task))
 }
 
 func fixtureCommandExitCode(t *testing.T, command ...string) int {
@@ -132,8 +132,14 @@ func TestAPIWaitJobHonorsItsTimeoutThroughTheWorker(t *testing.T) {
 	environment := map[string]string{"RELEASE_PIPE": releasePipe}
 
 	jobID := func(results []string) string {
+		// This runs on the provider mock's handler goroutine, where a
+		// failed require cannot stop the test. A result that does not
+		// decode yields an empty ID and the wait call's own assertions
+		// report it.
 		started := jobToolsResult{}
-		require.NoError(t, json.Unmarshal([]byte(results[0]), &started))
+		if err := json.Unmarshal([]byte(results[0]), &started); err != nil {
+			return ""
+		}
 
 		return started.JobID
 	}
@@ -294,7 +300,7 @@ func TestAPIJobExitedNoticeCarriesTheDuration(t *testing.T) {
 
 	var exited api.SessionNotice
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return findNotice(t, workspace.sessionID, hostToolsJobExitedType, &exited)
 	}, jobNoticeWait, jobNoticePoll, "the job published job.exited")
 
@@ -312,12 +318,12 @@ func TestAPIJobExitedNoticeCarriesTheDuration(t *testing.T) {
 	assert.Equal(t, time.Duration(durationMs)*time.Millisecond, parsed)
 	assert.GreaterOrEqual(t, durationMs, float64(1000))
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(jobNoticeFollowUp)
 
 	sendSessionMessage(t, connection, workspace.sessionID, jobNoticeFollowUp)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(jobNoticeFollowUp, before)
 	require.Len(t, requests, 1)
 
 	var events string
@@ -331,31 +337,6 @@ func TestAPIJobExitedNoticeCarriesTheDuration(t *testing.T) {
 	require.NotEmpty(t, events, "the follow-up turn received the events message")
 	assert.Contains(t, events, `"duration":"`+duration+`"`)
 	assert.Contains(t, events, `"type":"job.exited"`)
-}
-
-// childAgentRequest returns the one request a child agent made, told apart by
-// the core agent's instructions in its system prompt.
-func childAgentRequest(
-	t *testing.T,
-	requests [][]testinfra.ProviderMessage,
-) []testinfra.ProviderMessage {
-	t.Helper()
-
-	var child []testinfra.ProviderMessage
-
-	for _, request := range requests {
-		if !strings.Contains(request[0].Content, variantTestAgentBody) {
-			continue
-		}
-
-		require.Nil(t, child, "the child made more than one request")
-
-		child = request
-	}
-
-	require.NotNil(t, child, "the child never reached the provider")
-
-	return child
 }
 
 func decodeJobToolsResult(t *testing.T, message api.Message) jobToolsResult {
@@ -424,19 +405,29 @@ func TestAPIBackgroundJobPublishesItsCompletion(t *testing.T) {
 		FinalAnswer: backgroundJobFinalAnswer,
 	})
 
+	// The session and its store outlive this test, so the notices and
+	// messages that exist now are noted and only newer ones count.
+	sharedSession := openAPIWorkspaceSession(t)
+	noticesBefore := countNoticesOfType(t, sharedSession, hostToolsJobExitedType)
+	messagesBefore := len(collectAllMessages(t, sharedSession))
+
 	result := sendAPIWebSocketMessage(t, backgroundJobUserMessage)
 	integrationInfra.DisableScriptedToolTurn()
 
-	require.Eventually(t, func() bool {
-		return hasNoticeOfType(t, result.sessionID, hostToolsJobExitedType)
+	eventually(t, func() bool {
+		return countNoticesOfType(
+			t, result.sessionID, hostToolsJobExitedType,
+		) > noticesBefore
 	}, backgroundJobEventWait, backgroundJobEventPoll,
 		"the background job published job.exited")
 
 	sendAPIWebSocketMessage(t, backgroundJobFollowUp)
 
 	messages := collectAllMessages(t, result.sessionID)
+	require.GreaterOrEqual(t, len(messages), messagesBefore)
+
 	delivered := false
-	for _, message := range messages {
+	for _, message := range messages[messagesBefore:] {
 		if message.Injected == nil || !*message.Injected {
 			continue
 		}
@@ -448,7 +439,7 @@ func TestAPIBackgroundJobPublishesItsCompletion(t *testing.T) {
 	assert.True(t, delivered, "the next turn opened with the job.exited update")
 }
 
-func hasNoticeOfType(t *testing.T, sessionID uuid.UUID, noticeType string) bool {
+func countNoticesOfType(t *testing.T, sessionID uuid.UUID, noticeType string) int {
 	t.Helper()
 
 	response := apiRequest(
@@ -461,11 +452,13 @@ func hasNoticeOfType(t *testing.T, sessionID uuid.UUID, noticeType string) bool 
 	requireAPIStatus(t, response, http.StatusOK)
 
 	page := decodeResponse[api.SessionNoticePage](t, response)
+	count := 0
+
 	for _, notice := range page.Notices {
 		if notice.Type == noticeType {
-			return true
+			count++
 		}
 	}
 
-	return false
+	return count
 }

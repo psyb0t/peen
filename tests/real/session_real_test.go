@@ -80,7 +80,7 @@ func TestRealHarnessOneSessionServesManyClientsAndQueuesMessages(t *testing.T) {
 	// The observer never sends the turn. It is here to prove the controller
 	// fans a session's events out to every client attached to it.
 	sent := writeRealHarnessMessage(t, sender, sessionID, realSessionTask)
-	collector := collectRealSessionEvents(t, process, observer, sent)
+	collector := collectRealSessionEvents(t, observer, sent)
 
 	waitForRealSessionActiveTurn(t, process, sessionID)
 
@@ -103,14 +103,14 @@ func TestRealHarnessOneSessionServesManyClientsAndQueuesMessages(t *testing.T) {
 // because a websocket allows a single concurrent reader and the test still
 // needs to write this client's queued message from the main goroutine.
 type realSessionCollector struct {
-	done   chan struct{}
-	mutex  sync.Mutex
-	events []dabluveees.Event
+	done    chan struct{}
+	mutex   sync.Mutex
+	events  []dabluveees.Event
+	readErr error
 }
 
 func collectRealSessionEvents(
 	t *testing.T,
-	process *runningRealHarnessPeen,
 	connection *websocket.Conn,
 	until uuid.UUID,
 ) *realSessionCollector {
@@ -122,9 +122,16 @@ func collectRealSessionEvents(
 		defer close(collector.done)
 
 		for {
-			event := readRealHarnessWebSocketEvent(t, process, connection)
+			event, err := tryReadRealHarnessWebSocketEvent(connection)
 
 			collector.mutex.Lock()
+			if err != nil {
+				collector.readErr = err
+				collector.mutex.Unlock()
+
+				return
+			}
+
 			collector.events = append(collector.events, event)
 			collector.mutex.Unlock()
 
@@ -154,6 +161,8 @@ func (c *realSessionCollector) wait(t *testing.T) []dabluveees.Event {
 
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
+
+	require.NoErrorf(t, c.readErr, "observer feed failed")
 
 	return append([]dabluveees.Event(nil), c.events...)
 }

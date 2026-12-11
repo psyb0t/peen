@@ -5,8 +5,8 @@ import "github.com/google/uuid"
 // TurnOpeningNotice retains the ordered notice snapshot accepted with a turn.
 type TurnOpeningNotice struct {
 	SessionID      uuid.UUID
-	TurnID         uuid.UUID
-	NoticeID       uuid.UUID
+	TurnID         uuid.UUID `gorm:"primaryKey"`
+	NoticeID       uuid.UUID `gorm:"primaryKey"`
 	SourceSequence int64
 }
 

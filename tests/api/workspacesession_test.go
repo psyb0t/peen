@@ -106,9 +106,11 @@ func openAIWhenIdle(t *testing.T, variant *testinfra.Infra) uuid.UUID {
 }
 
 // runBrowserTurnThroughBusyTick holds a browser turn's model call open until
-// a scheduled tick is skipped as busy, then lets the turn finish. A cron turn
-// may take the held call instead, so it retries with a new message until the
-// held turn is the browser's. It returns the browser message that ran.
+// a scheduled tick is skipped as busy, then lets the turn finish. The hold
+// matches only the browser's own message. A message sent while a scheduled
+// turn runs joins that turn instead, so the attempt waits for the session to
+// go idle first, and again after a scheduled turn took the message. It
+// returns the browser message that ran.
 func runBrowserTurnThroughBusyTick(
 	t *testing.T,
 	variant *testinfra.Infra,
@@ -116,11 +118,12 @@ func runBrowserTurnThroughBusyTick(
 ) string {
 	t.Helper()
 	for attempt := range sharedWorkspaceAttempts {
+		awaitSessionIdle(t, variant, sessionID)
 		before := busySkipIDs(t, variant)
-		hold, err := variant.HoldNextCompletion()
+		text := sharedWorkspaceBrowserText + strconv.Itoa(attempt)
+		hold, err := variant.HoldNextCompletionMatching(text)
 		require.NoError(t, err)
 		connection := dialVariantSession(t, variant, sessionID)
-		text := sharedWorkspaceBrowserText + strconv.Itoa(attempt)
 		sendSessionMessage(t, connection, sessionID, text)
 		select {
 		case <-hold.Observed:
@@ -152,6 +155,29 @@ func runBrowserTurnThroughBusyTick(
 	return ""
 }
 
+// awaitSessionIdle waits until the session's newest turn is not running, so
+// a message sent next starts its own turn instead of joining a scheduled one.
+func awaitSessionIdle(
+	t *testing.T,
+	variant *testinfra.Infra,
+	sessionID uuid.UUID,
+) {
+	t.Helper()
+	deadline := time.Now().Add(sharedWorkspaceWait)
+	for time.Now().Before(deadline) {
+		response := variantSessionRequest(t, variant,
+			sessionPath+"/turns?limit=1", sessionID)
+		requireVariantStatus(t, variant, response, http.StatusOK)
+		turns := decodeResponse[api.TurnPage](t, response)
+		if len(turns.Turns) == 0 ||
+			turns.Turns[0].State != api.TurnStateRunning {
+			return
+		}
+		time.Sleep(sharedWorkspacePoll)
+	}
+	t.Fatal("the workspace session stayed busy")
+}
+
 // browserTurnRunning reports whether the session's running turn was started
 // by a client message rather than by a scheduled run, whose turn reuses the
 // run's ID as its request ID.
@@ -161,9 +187,9 @@ func browserTurnRunning(
 	sessionID uuid.UUID,
 ) bool {
 	t.Helper()
-	response := variantSessionRequest(t, variant, http.MethodGet,
+	response := variantSessionRequest(t, variant,
 		sessionPath+"/turns?limit=1", sessionID)
-	requireAPIStatus(t, response, http.StatusOK)
+	requireVariantStatus(t, variant, response, http.StatusOK)
 	turns := decodeResponse[api.TurnPage](t, response)
 	require.Len(t, turns.Turns, 1)
 	if turns.Turns[0].State != api.TurnStateRunning {
@@ -179,7 +205,7 @@ func cronRuns(t *testing.T, variant *testinfra.Infra) []api.CronRun {
 	t.Helper()
 	response := variantRequest(t, variant, http.MethodGet,
 		sharedWorkspaceRunsPath, nil)
-	requireAPIStatus(t, response, http.StatusOK)
+	requireVariantStatus(t, variant, response, http.StatusOK)
 
 	return decodeResponse[api.CronRunPage](t, response).Items
 }

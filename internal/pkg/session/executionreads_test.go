@@ -1,13 +1,17 @@
 package session
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/peen/internal/pkg/contentblob"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,6 +105,110 @@ func TestSearchExecutionsFiltersTextAndTime(t *testing.T) {
 			assert.False(t, page.HasMore)
 		})
 	}
+}
+
+// executionWithContextForTest creates a child of the fixture root whose
+// context is the given JSON document.
+func executionWithContextForTest(
+	t *testing.T,
+	fixture executionFixture,
+	context string,
+) *models.Execution {
+	t.Helper()
+
+	run, err := fixture.store.CreateAgentRun(t.Context(), fixture.sessionID,
+		StartAgentRunInput{
+			ID: uuid.New(), ParentTurnID: fixture.turnID,
+			ParentAgentRunID: fixture.root.AgentRunID,
+			RequestID:        uuid.New(), Name: "exampleChild",
+			Definition: models.AgentRunDefinitionAdHoc, Depth: 1,
+			Workspace: testWorkspace, ModelReference: agentRunTestModel,
+			ModelID: agentRunTestModel, Task: executionTestTask,
+			Instructions: agentRunTestInstructions, AllowedToolsJSON: `[]`,
+			SystemPrompt: agentRunTestPrompt,
+		})
+	require.NoError(t, err)
+
+	input := executionTestInput(fixture.turnID)
+	input.AgentRunID = &run.ID
+	input.ParentExecutionID = &fixture.root.ID
+	input.Context = json.RawMessage(context)
+
+	execution, err := fixture.store.CreateExecution(t.Context(),
+		fixture.sessionID, input)
+	require.NoError(t, err)
+
+	return execution
+}
+
+func TestSearchExecutionsFindsTextStoredAsBlobs(t *testing.T) {
+	t.Parallel()
+	fixture := newExecutionFixture(t)
+	padding := strings.Repeat("x", contentblob.MinBlobBytes)
+
+	// A long string is stored as one blob.
+	long := executionWithContextForTest(t, fixture, `{"notes":"`+
+		padding+` longStringNeedle"}`)
+
+	// A long string inside a long run of array elements is a blob that the
+	// run's own blob refers to, so the match is two references deep.
+	elements := make([]string, 0, 40)
+	for index := range 40 {
+		elements = append(elements, `"element`+strconv.Itoa(index)+`"`)
+	}
+
+	nested := executionWithContextForTest(t, fixture, `{"items":["`+
+		padding+` nestedNeedle",`+strings.Join(elements, ",")+`]}`)
+
+	testCases := []struct {
+		name string
+		text string
+		want []uuid.UUID
+	}{
+		{name: "long string", text: "LONGSTRINGNEEDLE", want: []uuid.UUID{long.ID}},
+		{name: "nested blob", text: "nestedNeedle", want: []uuid.UUID{nested.ID}},
+		{name: "no match", text: "absentNeedle"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			page, err := fixture.store.SearchExecutions(t.Context(),
+				fixture.sessionID, SearchExecutionsOptions{Text: tc.text})
+			require.NoError(t, err)
+
+			found := make([]uuid.UUID, 0, len(page.Items))
+			for _, item := range page.Items {
+				found = append(found, item.ID)
+			}
+
+			assert.ElementsMatch(t, tc.want, found)
+		})
+	}
+}
+
+func TestSearchExecutionsDoesNotReachAnotherSessionsBlobs(t *testing.T) {
+	t.Parallel()
+	fixture := newExecutionFixture(t)
+	other := newExecutionFixture(t)
+	padding := strings.Repeat("x", contentblob.MinBlobBytes)
+
+	// Both sessions store the same long string, so they share one blob.
+	shared := `{"notes":"` + padding + ` sharedNeedle"}`
+	executionWithContextForTest(t, other, shared)
+
+	page, err := fixture.store.SearchExecutions(t.Context(),
+		fixture.sessionID, SearchExecutionsOptions{Text: "sharedNeedle"})
+	require.NoError(t, err)
+	assert.Empty(t, page.Items)
+
+	mine := executionWithContextForTest(t, fixture, shared)
+	page, err = fixture.store.SearchExecutions(t.Context(),
+		fixture.sessionID, SearchExecutionsOptions{Text: "sharedNeedle"})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, mine.ID, page.Items[0].ID)
 }
 
 func TestSearchExecutionsRejectsInvalidFilters(t *testing.T) {

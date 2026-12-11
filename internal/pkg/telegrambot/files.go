@@ -132,10 +132,6 @@ func (e *Engine) attachFile(
 	limit := e.options.MaxFileBytes
 	if file.photo {
 		limit = min(limit, int64(e.options.MaxImageBytes))
-		if len(request.Images) >= e.options.MaxImages {
-			return ctxerrors.Wrap(commerr.ErrValidationFailed,
-				"too many Telegram images")
-		}
 	}
 
 	if file.size < 0 || file.size > limit {

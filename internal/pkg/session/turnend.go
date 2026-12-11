@@ -7,9 +7,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
+	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
 	"github.com/psyb0t/peen/internal/pkg/db/repositories"
 	"github.com/psyb0t/peen/internal/pkg/events"
+	"github.com/psyb0t/peen/internal/pkg/metrics"
 )
 
 // TurnEnd is how a running turn ended when no process finalizes it through
@@ -32,8 +34,8 @@ type turnEndPayload struct {
 // Message is the turn's opening user message, UndeliveredMessages the
 // messages queued for the turn that never reached the model, and ToolCalls
 // the calls the turn made, so the next turn knows what was asked and which
-// effects already happened even though the ended turn's messages are left
-// out of its history.
+// effects already happened. The ended turn's messages stay in its history,
+// followed by the system message the notice adds.
 type TurnEndNotice struct {
 	TurnID              uuid.UUID         `json:"turnId"`
 	State               models.TurnState  `json:"state"`
@@ -185,9 +187,15 @@ func (s *Store) endRunningTurn(
 		}
 	}
 
+	// User and system messages arrived whole, so only what the turn produced
+	// reads as cut off. FinalizeTurn applies the same rule.
 	message := tx.Message
 	if _, err := message.WithContext(ctx).
-		Where(message.TurnID.Eq(turn.ID)).
+		Where(
+			message.TurnID.Eq(turn.ID),
+			message.Role.NotIn(string(models.MessageRoleUser),
+				string(models.MessageRoleSystem)),
+		).
 		UpdateSimple(message.Incomplete.Value(true)); err != nil {
 		return false, ctxerrors.Wrap(err, "mark ended turn messages incomplete")
 	}
@@ -195,6 +203,18 @@ func (s *Store) endRunningTurn(
 	if err := s.recordTurnEnd(ctx, tx, turn, end); err != nil {
 		return false, err
 	}
+
+	// The turn's own finish never runs for a turn ended here, so this is the
+	// one place it is counted as finished. The observation is buffered with
+	// the transaction and dropped if it rolls back.
+	s.observe(ctx, metrics.Observation{
+		Kind:               metrics.KindTurn,
+		SessionID:          turn.SessionID.String(),
+		WorkerGenerationID: turn.WorkerGenerationID,
+		TurnID:             turn.ID.String(),
+		Outcome:            turnOutcome(end.State),
+		DurationMS:         s.now().Sub(turn.StartedAt).Milliseconds(),
+	})
 
 	return true, nil
 }
@@ -247,6 +267,10 @@ func (s *Store) recordTurnEndNotice(
 	sessionID uuid.UUID,
 	data TurnEndNotice,
 ) error {
+	if data.State == models.TurnStateCompleted {
+		return nil
+	}
+
 	data.Error = boundTurnEndDetail(data.Error)
 
 	if err := readEndedTurnMessages(ctx, tx, sessionID, &data); err != nil {
@@ -255,10 +279,6 @@ func (s *Store) recordTurnEndNotice(
 
 	if err := readEndedTurnToolCalls(ctx, tx, sessionID, &data); err != nil {
 		return ctxerrors.Wrap(err, "read ended turn tool calls")
-	}
-
-	if data.State == models.TurnStateCompleted {
-		return nil
 	}
 
 	if err := s.saveTurnEndNotice(ctx, tx, sessionID, data); err != nil {
@@ -425,10 +445,20 @@ func readEndedTurnToolCalls(
 			continue
 		}
 
+		// The calls only enrich the notice, so a stored value that is not
+		// an array of calls must not stop the turn from ending.
 		var stored []storedToolCall
 		if err := json.Unmarshal([]byte(row.ToolCallsJSON),
 			&stored); err != nil {
-			return ctxerrors.Wrap(err, "decode ended turn tool calls")
+			ctxscope.GetLogger(ctx).Warn(
+				"ended turn tool calls left out of the notice",
+				"reason", "tool_calls_undecodable",
+				"session_id", sessionID.String(),
+				"turn_id", data.TurnID.String(),
+				"err", err,
+			)
+
+			continue
 		}
 
 		for _, call := range stored {

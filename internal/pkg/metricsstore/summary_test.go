@@ -2,6 +2,7 @@ package metricsstore
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -296,4 +297,38 @@ func TestSummarizeFailsInsteadOfHangingAfterClose(t *testing.T) {
 		},
 	)
 	require.Error(t, err)
+}
+
+// A window too large for time.Duration must still mean "back to the start",
+// not wrap into a cutoff in the future.
+func TestSummarizeKeepsRowsForAnOverflowingWindow(t *testing.T) {
+	t.Parallel()
+
+	store := startStore(t)
+
+	store.Add(metrics.Observation{
+		Kind:      metrics.KindTool,
+		At:        time.Now().Add(-time.Minute),
+		SessionID: testSessionID,
+		Name:      testToolName,
+		Outcome:   metrics.OutcomeSuccess,
+	})
+
+	windows := []int{
+		math.MaxInt32 * 100,
+		math.MaxInt64 / int(time.Minute) * 2,
+		math.MaxInt64 / int(time.Minute) * 3,
+		math.MaxInt64 / 2,
+		math.MaxInt64,
+	}
+
+	for _, window := range windows {
+		result := summarize(t, store, metrics.SummaryQuery{
+			Summary:       metrics.SummaryTools,
+			WindowMinutes: window,
+		})
+
+		require.Len(t, result.Rows, 1, "window %d", window)
+		assert.Equal(t, testToolName, result.Rows[0].Name)
+	}
 }

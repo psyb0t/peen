@@ -104,8 +104,7 @@ func startRealHarnessPeenWith(
 ) *runningRealHarnessPeen {
 	t.Helper()
 
-	apiAddress := reserveRealHarnessAddress(t)
-	metricsAddress := reserveRealHarnessAddress(t)
+	apiAddress, metricsAddress := reserveRealHarnessAddressPair(t)
 	apiToken := uuid.NewString()
 	process := &runningRealHarnessPeen{
 		baseURL:  "http://" + apiAddress,
@@ -276,20 +275,40 @@ func awaitRealHarnessReady(t *testing.T, process *runningRealHarnessPeen) {
 		}
 	}
 
+	// The caller registers its stop only after this returns, and the
+	// controller holds live provider keys in its environment, so one that
+	// never became ready is killed here and not left running.
+	_ = process.command.Process.Kill()
+	process.stopped = true
+
 	require.Failf(t, "Peen did not become ready", "%s", process.output.String())
 }
 
-func reserveRealHarnessAddress(t *testing.T) string {
+// reserveRealHarnessAddressPair returns two distinct loopback addresses. Both
+// listeners stay open until both ports are known, because the kernel can hand
+// a just-closed port straight back to the next call.
+func reserveRealHarnessAddressPair(t *testing.T) (string, string) {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(
+	first, err := (&net.ListenConfig{}).Listen(
 		t.Context(),
 		realHarnessNetwork,
 		realHarnessLoopback,
 	)
 	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
 
-	return address
+	second, err := (&net.ListenConfig{}).Listen(
+		t.Context(),
+		realHarnessNetwork,
+		realHarnessLoopback,
+	)
+	require.NoError(t, err)
+
+	firstAddress := first.Addr().String()
+	secondAddress := second.Addr().String()
+
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Close())
+
+	return firstAddress, secondAddress
 }

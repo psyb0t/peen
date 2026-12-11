@@ -44,6 +44,26 @@ func TestMatch(t *testing.T) {
 		{name: "regex metacharacters literal", pattern: "a+b(c).txt", path: "a+b(c).txt", want: true},
 		{name: "dot is literal", pattern: "*.go", path: "mainxgo"},
 		{name: "invalid pattern matches nothing", pattern: "photos [2024/**", path: "photos [2024/a.jpg"},
+		{name: "non-ASCII literal", pattern: "café.txt", path: "café.txt", want: true},
+		{name: "non-ASCII literal other text", pattern: "café.txt", path: "cafe.txt"},
+		//nolint:gosmopolitan // A non-Latin path is the case under test.
+		{name: "non-ASCII directory", pattern: "**/日本/*.md", path: "docs/日本/a.md", want: true},
+		{name: "question mark is one character", pattern: "caf?.txt", path: "café.txt", want: true},
+		{name: "non-ASCII bracket member", pattern: "[éè].txt", path: "è.txt", want: true},
+		{name: "non-ASCII bracket member miss", pattern: "[éè].txt", path: "e.txt"},
+		{name: "non-ASCII negated bracket", pattern: "[!é]x", path: "éx"},
+		{name: "non-ASCII negated bracket other", pattern: "[!é]x", path: "ax", want: true},
+		{name: "non-ASCII range", pattern: "[à-ä].txt", path: "ã.txt", want: true},
+		{name: "escaped non-ASCII", pattern: `\é.txt`, path: "é.txt", want: true},
+		{name: "positive set never matches separator", pattern: "a[x/]b", path: "a/b"},
+		{name: "positive set keeps other members", pattern: "a[x/]b", path: "axb", want: true},
+		{name: "negated range over separator", pattern: "a[!+-9]b", path: "axb", want: true},
+		{name: "comma outside a group is literal before double star", pattern: "a,**/b", path: "a,b"},
+		{name: "comma outside a group, double star is any text", pattern: "a,**/b", path: "a,x/b", want: true},
+		{name: "escaped brace before double star is literal", pattern: `\{**/b`, path: "{b"},
+		{name: "escaped brace before double star, any text", pattern: `\{**/b`, path: "{x/b", want: true},
+		{name: "brace alternative starts a segment", pattern: "{a,**/b}", path: "b", want: true},
+		{name: "second alternative starts a segment", pattern: "{a,**/b}", path: "x/y/b", want: true},
 	}
 
 	for _, tc := range testCases {
@@ -66,6 +86,9 @@ func TestValidateRejectsMalformedPatterns(t *testing.T) {
 		{name: "unclosed brace", pattern: "{a,b"},
 		{name: "trailing escape", pattern: `a\`},
 		{name: "bracket with only negation", pattern: "a[!"},
+		{name: "positive range over separator", pattern: "a[+-9]b"},
+		{name: "positive range starting at separator", pattern: "a[/-9]b"},
+		{name: "positive set of only the separator", pattern: "a[/]b"},
 	}
 
 	for _, tc := range testCases {

@@ -228,6 +228,90 @@ func TestWebSocketRoutesTheMessageToTheSessionWorker(t *testing.T) {
 	assert.Equal(t, testWebSocketAgentMessage, runtime.lastRequest.Message)
 }
 
+// A client that sends faster than its session admits is refused past a fixed
+// number of messages in flight, and the places come back as they finish.
+func TestWebSocketBoundsTheMessagesInFlightForOneSession(t *testing.T) {
+	sessionID := uuid.New()
+	runtime := newTestRuntime(sessionID)
+	router := &testTurnRouter{runtime: runtime, hold: make(chan struct{})}
+
+	instance, err := newTestServer(Dependencies{
+		Runtime:  runtime,
+		Turns:    router,
+		APIToken: testAPIToken,
+	})
+	require.NoError(t, err)
+	t.Cleanup(instance.webSocketHub.Close)
+
+	httpServer := httptest.NewServer(instance.inProcessHandler)
+	t.Cleanup(httpServer.Close)
+
+	connection := dialWebSocket(t, httpServer.URL, nil)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	frames := make([]dabluveees.Event, 0, webSocketMaxPendingMessages+1)
+
+	for range webSocketMaxPendingMessages + 1 {
+		inbound := newWebSocketMessage(
+			agent.MessageRequest{Message: testWebSocketAgentMessage},
+		)
+		frames = append(frames, inbound)
+		require.NoError(t, connection.WriteJSON(inbound))
+	}
+
+	// Every earlier message is held, so the first answer is the refusal of
+	// the one past the bound.
+	refused := readWebSocketEvent(t, connection)
+	require.Equal(t, webSocketMessageFailedEventType, string(refused.Type))
+	require.NotNil(t, refused.TriggeredBy)
+	assert.Equal(t, frames[len(frames)-1].ID, *refused.TriggeredBy)
+
+	failure := webSocketMessageFailure{}
+	require.NoError(t, json.Unmarshal(refused.Data, &failure))
+	assert.Equal(t, ErrorCodeUserMessageQueueFull, failure.Code)
+
+	close(router.hold)
+
+	for range webSocketMaxPendingMessages {
+		assertWebSocketMessageCompleted(t, connection)
+	}
+
+	// The places were returned, so the next message is accepted.
+	require.NoError(t, connection.WriteJSON(newWebSocketMessage(
+		agent.MessageRequest{Message: testWebSocketAgentMessage},
+	)))
+	assertWebSocketMessageCompleted(t, connection)
+}
+
+func TestPendingMessagesCountsPerSession(t *testing.T) {
+	t.Parallel()
+
+	var pending pendingMessages
+
+	first, second := uuid.New(), uuid.New()
+
+	for range webSocketMaxPendingMessages {
+		require.True(t, pending.acquire(first))
+	}
+
+	assert.False(t, pending.acquire(first))
+	assert.True(t, pending.acquire(second), "another session has its own count")
+
+	pending.release(first)
+	assert.True(t, pending.acquire(first))
+	assert.False(t, pending.acquire(first))
+
+	for range webSocketMaxPendingMessages {
+		pending.release(first)
+	}
+
+	pending.release(second)
+	assert.Empty(t, pending.counts, "finished sessions are forgotten")
+
+	pending.release(first)
+	assert.Empty(t, pending.counts, "an extra release changes nothing")
+}
+
 func TestWebSocketDecodesMessageImagesWithinTheConfiguredFrameLimit(
 	t *testing.T,
 ) {

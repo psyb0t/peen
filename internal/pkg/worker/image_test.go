@@ -45,6 +45,26 @@ func TestImageRepositoryOf(t *testing.T) {
 			want:      "psyb0t/peen",
 		},
 		{
+			name:      "Docker Hub official image spelled in full",
+			reference: "docker.io/library/ubuntu:24.04",
+			want:      "ubuntu",
+		},
+		{
+			name:      "official image with a digest and no namespace",
+			reference: "ubuntu@" + testDigest,
+			want:      "ubuntu",
+		},
+		{
+			name:      "library path on another registry is kept",
+			reference: "registry.example/library/ubuntu:24.04",
+			want:      "registry.example/library/ubuntu",
+		},
+		{
+			name:      "nested library path on Docker Hub is kept",
+			reference: "docker.io/library/team/app",
+			want:      "library/team/app",
+		},
+		{
 			name:      "registry host with a port keeps its host",
 			reference: "registry.example:5000/psyb0t/peen@" + testDigest,
 			want:      "registry.example:5000/psyb0t/peen",

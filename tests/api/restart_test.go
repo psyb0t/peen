@@ -38,7 +38,7 @@ func TestProductionImageRestartsWithDurableStateAndFreshHarness(t *testing.T) {
 		[]byte(apiTestUpdatedRules),
 	))
 	_ = sendAPIWebSocketMessage(t, apiTestReloadMessage)
-	assert.Contains(t, integrationInfra.LastSystemPrompt(), apiTestUpdatedRules)
+	assert.Contains(t, integrationInfra.SystemPromptFor(apiTestReloadMessage), apiTestUpdatedRules)
 }
 
 // Descendant instructions load only when the agent enters their directory.
@@ -51,7 +51,7 @@ func TestProductionImageOmitsUnvisitedNestedInstructions(t *testing.T) {
 
 	_ = sendAPIWebSocketMessage(t, apiTestNestedMessage)
 
-	prompt := integrationInfra.LastSystemPrompt()
+	prompt := integrationInfra.SystemPromptFor(apiTestNestedMessage)
 	assert.NotContains(t, prompt, apiTestNestedScopeLine)
 	assert.NotContains(t, prompt, apiTestNestedInstructions)
 	assert.Equal(

@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// directoryReplayPageSize is how many stored messages these tests write per
+// batch, and the count they replay past.
+const directoryReplayPageSize = 128
+
 type measuredDirectoryStore struct {
 	session.Storage
 	pageReads  int

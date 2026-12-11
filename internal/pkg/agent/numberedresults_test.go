@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/psyb0t/elelem"
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,152 @@ func readFileResult(t *testing.T, lines int) string {
 	require.NoError(t, err)
 
 	return string(encoded)
+}
+
+// readFileWindow builds a readFile result for the given line texts, as the
+// tool returns a whole window starting at firstLine.
+func readFileWindow(
+	t *testing.T,
+	firstLine, totalLines int,
+	texts []string,
+) string {
+	t.Helper()
+
+	numbered := make([]string, 0, len(texts)+1)
+	for index, text := range texts {
+		numbered = append(numbered,
+			fmt.Sprintf("%6d\t%s", firstLine+index, text))
+	}
+
+	lastLine := firstLine + len(texts) - 1
+	numbered = append(numbered,
+		fmt.Sprintf("[lines %d-%d of %d]", firstLine, lastLine, totalLines))
+
+	encoded, err := json.Marshal(map[string]any{
+		"path": "/app/bundle.js", "content": strings.Join(numbered, "\n"),
+		"firstLine": firstLine, "lastLine": lastLine,
+		"totalLines": totalLines, "nextOffset": 0, "truncated": false,
+		"sha256": "whole-file-hash",
+	})
+	require.NoError(t, err)
+
+	return string(encoded)
+}
+
+type readFileWindowResult struct {
+	Content    string `json:"content"`
+	FirstLine  int    `json:"firstLine"`
+	LastLine   int    `json:"lastLine"`
+	TotalLines int    `json:"totalLines"`
+	NextOffset int    `json:"nextOffset"`
+	Truncated  bool   `json:"truncated"`
+}
+
+func capReadFileWindow(
+	t *testing.T,
+	raw string,
+	maxTokens int,
+) readFileWindowResult {
+	t.Helper()
+
+	marked, err := markToolOutput(t.Context(), toolNameReadFile, raw,
+		maxTokens)
+	require.NoError(t, err)
+
+	count, err := workflowContentTokens(elelem.DefaultTokenCounter(), marked)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, count, maxTokens)
+
+	_, inner, _, ok := splitToolOutput(marked)
+	require.True(t, ok)
+
+	result := readFileWindowResult{}
+	require.NoError(t, json.Unmarshal([]byte(inner), &result), inner)
+
+	return result
+}
+
+// A line longer than the whole result cap must still move the model forward:
+// the result keeps part of that line, says it was cut, and points past it.
+// Offering the same offset again would make the model ask for the same empty
+// window forever.
+func TestReadFileLineLongerThanTheCapIsCutAndSkipped(t *testing.T) {
+	t.Parallel()
+
+	const maxTokens = 2000
+
+	long := strings.Repeat("var a=1;", 30000)
+
+	testCases := []struct {
+		name       string
+		firstLine  int
+		totalLines int
+		texts      []string
+		wantLast   int
+	}{
+		{
+			name:       "first line of the window",
+			firstLine:  7,
+			totalLines: 9,
+			texts:      []string{long, "short();", "end();"},
+			wantLast:   7,
+		},
+		{
+			name:       "only line of the file",
+			firstLine:  1,
+			totalLines: 1,
+			texts:      []string{long},
+			wantLast:   1,
+		},
+		{
+			name:       "multibyte line",
+			firstLine:  1,
+			totalLines: 2,
+			texts:      []string{"var a=1;" + strings.Repeat("€", 80000), "x"},
+			wantLast:   1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := capReadFileWindow(t,
+				readFileWindow(t, tc.firstLine, tc.totalLines, tc.texts),
+				maxTokens)
+
+			lines := strings.Split(result.Content, "\n")
+			number, ok := numberedLineNumber(lines[0])
+			require.True(t, ok, result.Content)
+
+			// The cut line is not delivered whole, so lastLine names the
+			// line before it, while nextOffset moves past it.
+			assert.Equal(t, tc.wantLast, number)
+			assert.True(t, result.Truncated)
+			assert.Equal(t, tc.wantLast-1, result.LastLine)
+			assert.Equal(t, tc.wantLast+1, result.NextOffset)
+			assert.Contains(t, lines[0], "var a=1;")
+			assert.Contains(t, result.Content, "was cut")
+			assert.True(t, utf8.ValidString(result.Content))
+			assert.NotContains(t, result.Content, "�")
+		})
+	}
+}
+
+// Lines before the oversized one are kept whole, and the next window starts
+// at the oversized line, where the cut path then takes over.
+func TestReadFileKeepsWholeLinesBeforeAnOversizedOne(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("var a=1;", 30000)
+	result := capReadFileWindow(t,
+		readFileWindow(t, 1, 3, []string{"first();", "second();", long}),
+		2000)
+
+	assert.Equal(t, 2, result.LastLine)
+	assert.Equal(t, 3, result.NextOffset)
+	assert.True(t, result.Truncated)
+	assert.NotContains(t, result.Content, "var a=1;")
 }
 
 func TestCappedReadFileResultReportsWhereToContinue(t *testing.T) {

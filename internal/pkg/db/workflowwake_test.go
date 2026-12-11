@@ -161,3 +161,83 @@ func TestActivityCompletionWakesItsDifferentWorkflowQueue(t *testing.T) {
 			return event.Type == history.EventType_ActivityCompleted
 		}))
 }
+
+// A claim the backend committed must reach the worker even when the worker's
+// context ended while the claim was returning, or the task stays leased to a
+// worker that will never run it.
+func TestClaimUnlessDoneKeepsAClaimedTaskAfterCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	claimed := &backend.ActivityTask{}
+
+	task, err := claimUnlessDone(ctx, func() (*backend.ActivityTask, error) {
+		cancel()
+
+		return claimed, nil
+	})
+	require.NoError(t, err)
+	assert.Same(t, claimed, task)
+}
+
+func TestClaimUnlessDoneAnswersEmptyWhenCancelledWithoutATask(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name  string
+		claim func(context.CancelFunc) (*backend.ActivityTask, error)
+	}{
+		{
+			name: "no task",
+			claim: func(
+				cancel context.CancelFunc,
+			) (*backend.ActivityTask, error) {
+				cancel()
+
+				return nil, nil //nolint:nilnil // An empty claim.
+			},
+		},
+		{
+			name: "error caused by the cancellation",
+			claim: func(
+				cancel context.CancelFunc,
+			) (*backend.ActivityTask, error) {
+				cancel()
+
+				return nil, context.Canceled
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+
+			task, err := claimUnlessDone(
+				ctx,
+				func() (*backend.ActivityTask, error) {
+					return testCase.claim(cancel)
+				},
+			)
+			require.NoError(t, err)
+			assert.Nil(t, task)
+		})
+	}
+}
+
+func TestClaimUnlessDoneSkipsTheClaimOnACancelledContext(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	task, err := claimUnlessDone(ctx, func() (*backend.ActivityTask, error) {
+		t.Fatal("a cancelled caller must not claim")
+
+		return nil, nil //nolint:nilnil // Unreachable.
+	})
+	require.NoError(t, err)
+	assert.Nil(t, task)
+}

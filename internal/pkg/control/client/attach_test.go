@@ -17,6 +17,7 @@ import (
 	"github.com/psyb0t/ctxerrors/commerr"
 	controlclient "github.com/psyb0t/peen/internal/pkg/control/client"
 	api "github.com/psyb0t/peen/internal/pkg/http/api"
+	"github.com/psyb0t/peen/internal/pkg/http/wsapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,6 +79,25 @@ type attachServer struct {
 	gotSubprotocols []string
 
 	feedCursors []int64
+
+	// feedDrops is how many feed requests are dropped without an answer,
+	// as a controller that is restarting drops them. feedStatus, when set,
+	// answers every feed request with that status instead.
+	feedDrops  int
+	feedStatus int
+
+	// handshakeStatus, when set, refuses every WebSocket upgrade with that
+	// status instead of upgrading.
+	handshakeStatus int
+
+	dialTimes []time.Time
+}
+
+func (s *attachServer) dialed() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]time.Time(nil), s.dialTimes...)
 }
 
 func newAttachServer(t *testing.T) *attachServer {
@@ -142,6 +162,22 @@ func (s *attachServer) handleListFeed(w http.ResponseWriter, r *http.Request) {
 	require.NoError(s.t, err)
 
 	s.mu.Lock()
+	if s.feedStatus != 0 {
+		status := s.feedStatus
+		s.mu.Unlock()
+		w.WriteHeader(status)
+
+		return
+	}
+
+	if s.feedDrops > 0 {
+		s.feedDrops--
+		s.mu.Unlock()
+		dropConnection(s.t, w)
+
+		return
+	}
+
 	s.feedCursors = append(s.feedCursors, cursor)
 
 	var items []api.FeedFrame
@@ -174,7 +210,15 @@ func (s *attachServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.gotSubprotocols = websocket.Subprotocols(r)
 	index := s.dialCount
 	s.dialCount++
+	s.dialTimes = append(s.dialTimes, time.Now())
+	refused := s.handshakeStatus
 	s.mu.Unlock()
+
+	if refused != 0 {
+		w.WriteHeader(refused)
+
+		return
+	}
 
 	upgrader := websocket.Upgrader{
 		Subprotocols: []string{attachTestSubprotocol},
@@ -472,6 +516,211 @@ func TestAttachReconnectsAndCatchesUpExactlyOnce(t *testing.T) {
 		sequences = append(sequences, *event.Sequence)
 	}
 	assert.Equal(t, []int64{1, 2, 3, 4}, sequences)
+}
+
+// dropConnection closes the request's connection without an answer, which
+// the client sees as a transport failure.
+func dropConnection(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	hijacker, ok := w.(http.Hijacker)
+	require.True(t, ok)
+
+	connection, _, err := hijacker.Hijack()
+	require.NoError(t, err)
+	require.NoError(t, connection.Close())
+}
+
+// attachDropOnceThen scripts one live frame and an abrupt close, then a
+// second connection with one more frame and a clean close.
+func attachDropOnceThen(
+	t *testing.T,
+	stub *attachServer,
+	reconnected *sync.WaitGroup,
+) {
+	t.Helper()
+
+	stub.dials = []func(*websocket.Conn){
+		func(connection *websocket.Conn) {
+			writeFrames(t, connection, []attachFrame{
+				{sequence: new(int64(1)), typ: attachTestEventType, data: `{"n":1}`},
+			})
+			stub.commit(2, `{"n":2}`)
+			_ = connection.UnderlyingConn().Close()
+		},
+		func(connection *websocket.Conn) {
+			reconnected.Done()
+			writeFrames(t, connection, []attachFrame{
+				{sequence: new(int64(3)), typ: attachTestEventType, data: `{"n":3}`},
+			})
+			closeNormally(connection)
+		},
+	}
+}
+
+// A controller that stays down longer than the first backoff, so the REST
+// catch-up fails several times too, must not end the attach. The client keeps
+// backing off and catches up once the controller answers again, losing no
+// frame.
+func TestAttachKeepsReconnectingWhileTheControllerIsDown(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+	stub.feedDrops = 3
+
+	var reconnected sync.WaitGroup
+	reconnected.Add(1)
+	attachDropOnceThen(t, stub, &reconnected)
+
+	client := newAttachClient(t, stub.server(), "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), attachTestTimeout)
+	defer cancel()
+
+	var mu sync.Mutex
+	received := []int64{}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Attach(ctx, uuid.New(), nil,
+			func(event controlclient.AttachEvent) error {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if event.Sequence != nil {
+					received = append(received, *event.Sequence)
+				}
+
+				return nil
+			})
+	}()
+
+	waitForGroup(t, &reconnected, attachTestTimeout)
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return len(received) >= 3
+	}, attachTestTimeout, 5*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int64{1, 2, 3}, received)
+}
+
+// A controller that answers and refuses, such as a session that no longer
+// exists, is not an outage: the attach ends with that error.
+func TestAttachEndsWhenTheCatchUpIsRefused(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+
+	var reconnected sync.WaitGroup
+	reconnected.Add(1)
+	attachDropOnceThen(t, stub, &reconnected)
+	stub.feedStatus = http.StatusNotFound
+
+	client := newAttachClient(t, stub.server(), "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), attachTestTimeout)
+	defer cancel()
+
+	err := client.Attach(ctx, uuid.New(), nil,
+		func(controlclient.AttachEvent) error { return nil })
+	require.Error(t, err)
+	require.NoError(t, ctx.Err(), "the attach ended on its own")
+}
+
+// A handshake the controller refuses with a client error, such as a rejected
+// token, cannot succeed by dialing again. The attach ends with the status.
+func TestAttachEndsWhenTheHandshakeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+	stub.handshakeStatus = http.StatusUnauthorized
+
+	client := newAttachClient(t, stub.server(), "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), attachTestTimeout)
+	defer cancel()
+
+	err := client.Attach(ctx, uuid.New(), nil,
+		func(controlclient.AttachEvent) error { return nil })
+	require.Error(t, err)
+	require.NoError(t, ctx.Err(), "the attach ended on its own")
+	assert.Contains(t, err.Error(), "401")
+	assert.Len(t, stub.dialed(), 1)
+}
+
+// A server error on the handshake may pass, so the attach dials again.
+func TestAttachRetriesAServerErrorOnTheHandshake(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+	stub.handshakeStatus = http.StatusBadGateway
+
+	client := newAttachClient(t, stub.server(), "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	err := client.Attach(ctx, uuid.New(), nil,
+		func(controlclient.AttachEvent) error { return nil })
+	require.NoError(t, err)
+	assert.Greater(t, len(stub.dialed()), 1)
+}
+
+// A turn over a refused handshake reports the status that explains it.
+func TestRunTurnReportsTheRefusedHandshakeStatus(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+	stub.handshakeStatus = http.StatusForbidden
+
+	client := newAttachClient(t, stub.server(), "")
+
+	_, err := client.RunTurn(t.Context(), uuid.New(),
+		wsapi.MessageSendData{Message: "hello"},
+		func(*controlclient.TurnConnection, controlclient.TurnFrame) error {
+			return nil
+		})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+}
+
+// Every reconnect after a socket that connected starts from the shortest
+// wait, so a long-lived attach does not pay the waits of its earlier drops.
+func TestAttachResetsTheBackoffAfterASocketConnected(t *testing.T) {
+	t.Parallel()
+
+	stub := newAttachServer(t)
+
+	drop := func(connection *websocket.Conn) {
+		_ = connection.UnderlyingConn().Close()
+	}
+	stub.dials = []func(*websocket.Conn){
+		drop, drop, drop, drop,
+		func(connection *websocket.Conn) { closeNormally(connection) },
+	}
+
+	client := newAttachClient(t, stub.server(), "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), attachTestTimeout)
+	defer cancel()
+
+	started := time.Now()
+
+	require.NoError(t, client.Attach(ctx, uuid.New(), nil,
+		func(controlclient.AttachEvent) error { return nil }))
+
+	// Four waits of 0.5s plus up to half again; without the reset the four
+	// waits are 0.5s, 1s, 2s and 4s.
+	assert.Len(t, stub.dialed(), 5)
+	assert.Less(t, time.Since(started), 5*time.Second)
 }
 
 // waitForGroup blocks until wg finishes or the timeout elapses.

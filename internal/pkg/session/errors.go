@@ -126,11 +126,26 @@ func (e *AgentSpaceConflictError) Is(target error) bool {
 // IsSessionBusy reports whether err means the session already runs a turn.
 // The store reports that as ErrSessionBusy, and a session worker's runtime
 // API reports it as commerr.ErrConflict, the class that crosses its
-// transport. An AgentSpaceConflictError also matches commerr.ErrConflict, so
-// it is excluded: it is a refusal to open, not a busy session.
+// transport. Other conflicts this package joins with commerr.ErrConflict are
+// refusals of something else, not a busy session, so they are excluded: an
+// AgentSpaceConflictError and ErrAgentSpaceUnchanged (a refusal to open), a
+// full message queue, a finished agent run, pending execution inbox work, and
+// a compaction whose predecessor changed.
 func IsSessionBusy(err error) bool {
 	if conflict := (*AgentSpaceConflictError)(nil); errors.As(err, &conflict) {
 		return false
+	}
+
+	for _, other := range []error{
+		ErrAgentSpaceUnchanged,
+		elelem.ErrUserMessageQueueFull,
+		ErrAgentRunFinished,
+		ErrExecutionInboxPending,
+		errCompactionPredecessorChanged,
+	} {
+		if errors.Is(err, other) {
+			return false
+		}
 	}
 
 	return errors.Is(err, ErrSessionBusy) || errors.Is(err, commerr.ErrConflict)

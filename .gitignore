@@ -20,6 +20,7 @@ WHERE_WE_ARE.md
 .plans/
 .brutal_reviews/
 .rule_audits/
+.ISSUES.md
 .backup/
 .telemetry/
 scripts/.post-update-temp

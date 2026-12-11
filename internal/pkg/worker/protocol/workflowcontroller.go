@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/psyb0t/ctxerrors"
@@ -34,6 +35,21 @@ type workflowController struct {
 	// gone, and the next generation would wait for the lease to expire.
 	released     context.Context //nolint:containedctx // Release signal.
 	releaseClaim context.CancelFunc
+
+	// historyMutex guards historyTail.
+	historyMutex sync.Mutex
+	// historyTail holds the events a history read loaded and did not return
+	// yet, so the next page of the same read does not load them again.
+	historyTail *workflowHistoryTail
+}
+
+// workflowHistoryTail is the part of one instance's history that follows the
+// last page served, as it was when the read began.
+type workflowHistoryTail struct {
+	instanceID  string
+	executionID string
+	after       int64
+	events      []*workflowEvent
 }
 
 // WorkflowInstanceID scopes an execution's stable identity to its session.
@@ -67,6 +83,16 @@ func (c *Controller) BindWorkflows(
 	}
 
 	return nil
+}
+
+// releaseWorkflows ends the workflow claim a registration bound, for a
+// registration that failed before its worker ran.
+func (c *Controller) releaseWorkflows() {
+	if c.workflows == nil {
+		return
+	}
+
+	c.workflows.releaseClaim()
 }
 
 func (c *Controller) handleWorkflowCall(
@@ -278,15 +304,69 @@ func (c *workflowController) getHistory(
 		return nil, invalidWorkflowRequest()
 	}
 
-	events, err := c.backend.GetWorkflowInstanceHistory(
-		ctx, r.Instance, r.LastSequenceID,
-	)
-	if err != nil {
-		return nil, ctxerrors.Wrap(err, "read workflow history")
+	events, cached := c.cachedHistoryTail(r)
+	if !cached {
+		loaded, err := c.backend.GetWorkflowInstanceHistory(
+			ctx, r.Instance, r.LastSequenceID,
+		)
+		if err != nil {
+			return nil, ctxerrors.Wrap(err, "read workflow history")
+		}
+
+		events = encodeWorkflowEvents(loaded)
 	}
 
-	return workflowHistoryPageOf(encodeWorkflowEvents(events),
-		c.historyPageBytes)
+	page, err := workflowHistoryPageOf(events, c.historyPageBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	c.rememberHistoryTail(r.Instance, events[len(page.Events):], page)
+
+	return page, nil
+}
+
+// cachedHistoryTail returns the events a read of this instance left unserved
+// when the request continues exactly where the last page stopped. Any other
+// request loads from storage, so a read that starts afresh sees new events.
+func (c *workflowController) cachedHistoryTail(
+	r workflowRequest,
+) ([]*workflowEvent, bool) {
+	c.historyMutex.Lock()
+	defer c.historyMutex.Unlock()
+
+	tail := c.historyTail
+	c.historyTail = nil
+
+	if tail == nil || r.LastSequenceID == nil ||
+		*r.LastSequenceID != tail.after ||
+		r.Instance.InstanceID != tail.instanceID ||
+		r.Instance.ExecutionID != tail.executionID {
+		return nil, false
+	}
+
+	return tail.events, true
+}
+
+// rememberHistoryTail keeps the unserved events while more pages follow.
+func (c *workflowController) rememberHistoryTail(
+	instance *workflow.Instance,
+	unserved []*workflowEvent,
+	page workflowHistoryPage,
+) {
+	if !page.More || len(page.Events) == 0 {
+		return
+	}
+
+	c.historyMutex.Lock()
+	defer c.historyMutex.Unlock()
+
+	c.historyTail = &workflowHistoryTail{
+		instanceID:  instance.InstanceID,
+		executionID: instance.ExecutionID,
+		after:       page.Events[len(page.Events)-1].SequenceID,
+		events:      unserved,
+	}
 }
 
 // workflowHistoryPageOf returns the events that fit one page of budget bytes,

@@ -174,14 +174,6 @@ func (d LaunchDocument) Validate() error {
 	return nil
 }
 
-// Redacted returns the document with its credential removed, for logging and
-// for any record that outlives the launch.
-func (d LaunchDocument) Redacted() LaunchDocument {
-	d.Credential = ""
-
-	return d
-}
-
 // Encode serializes the launch document for stdin or a launch file.
 func (d LaunchDocument) Encode() ([]byte, error) {
 	encoded, err := json.Marshal(d)

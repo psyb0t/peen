@@ -944,9 +944,9 @@ func TestChildTranscriptRoutesIsolateSessionsAndPage(t *testing.T) {
 
 // A summarizer that fails must leave no compaction row behind. A half-written
 // summary would claim messages it never covered, and replay would then skip
-// them. The pre-compaction hook still runs, because the attempt was real; the
-// post-compaction hook must not, because nothing completed.
-func TestChildCompactionFailureLeavesNoRowAndNoPostHook(t *testing.T) {
+// them. Neither compaction hook runs: preCompact waits for a prepared summary,
+// and postCompact reports a stored one.
+func TestChildCompactionFailureLeavesNoRowAndRunsNoHook(t *testing.T) {
 	ctx := context.Background()
 
 	// The child reaches its budget on the round after its last scripted tool

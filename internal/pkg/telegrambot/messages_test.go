@@ -163,6 +163,100 @@ func TestTelegramSplitsUnicodeTextWithoutLosingLineBreaks(t *testing.T) {
 	}
 }
 
+// A group chat sends a command picked from the menu with the bot's name.
+func TestTelegramRecognizesCommandsAddressedToTheBot(t *testing.T) {
+	t.Parallel()
+	f := newBotFixture(t)
+	require.NoError(t, f.engine.Handle(t.Context(),
+		chatUpdate("/status@peenbot")))
+	f.block = true
+	require.NoError(t, f.engine.Handle(t.Context(), chatUpdate("Wait")))
+	receivedRequest(t, f)
+	require.NoError(t, f.engine.Handle(t.Context(),
+		chatUpdate("/cancel@peenbot")))
+	waitBotIdle(t, f.engine)
+	require.Len(t, f.client.messages, 2)
+	assert.Equal(t, replyIdle, f.client.messages[0].Text)
+	assert.Equal(t, replyCancelled, f.client.messages[1].Text)
+}
+
+func TestTelegramSuffixedCommandsReachTheirHandlers(t *testing.T) {
+	t.Parallel()
+	f := newBotFixture(t)
+	runUpdate(t, f, chatUpdate("/help@peenbot"))
+	runUpdate(t, f, chatUpdate("/model@peenbot example/model"))
+	runUpdate(t, f, chatUpdate("/model@peenbot"))
+	require.Len(t, f.client.messages, 3)
+	assert.Equal(t, helpText, f.client.messages[0].Text)
+	assert.Equal(t, "Setting saved.", f.client.messages[1].Text)
+	assert.Equal(t, "example/model", f.client.messages[2].Text)
+	chat, err := f.store.Chat(t.Context(), -123)
+	require.NoError(t, err)
+	assert.Equal(t, "example/model", chat.Model)
+}
+
+func TestSplitCommandKeepsAtSignsOutsideCommands(t *testing.T) {
+	t.Parallel()
+	command, argument := splitCommand("  /fetch@bot a/b@c.txt ")
+	assert.Equal(t, "/fetch", command)
+	assert.Equal(t, "a/b@c.txt", argument)
+	command, argument = splitCommand("mail me@example.test now")
+	assert.Equal(t, "mail", command)
+	assert.Equal(t, "me@example.test now", argument)
+	command, argument = splitCommand("/cancel")
+	assert.Equal(t, "/cancel", command)
+	assert.Empty(t, argument)
+}
+
+func TestTelegramBlankAnswersAreReportedAsEmpty(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"", " ", "\n\n \t"} {
+		f := newBotFixture(t)
+		f.answer = &answer
+		runUpdate(t, f, chatUpdate("Explain"))
+		require.Len(t, f.client.messages, 1, "answer %q", answer)
+		assert.Equal(t, replyEmpty, f.client.messages[0].Text)
+	}
+}
+
+func TestTelegramModelListWithoutModelsStillReplies(t *testing.T) {
+	t.Parallel()
+	f := newBotFixture(t)
+	f.engine.options.Models = nil
+	runUpdate(t, f, chatUpdate("/model"))
+	require.Len(t, f.client.messages, 1)
+	assert.Equal(t, replyNoModels, f.client.messages[0].Text)
+}
+
+func TestTelegramSplitDropsWhitespaceOnlyChunks(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("a", textLimit) + strings.Repeat(" ", textLimit) +
+		"tail"
+	chunks := splitText(text)
+	require.Len(t, chunks, 2)
+	assert.Equal(t, strings.Repeat("a", textLimit), chunks[0])
+	assert.Equal(t, "tail", chunks[1])
+	assert.Empty(t, splitText(""))
+	assert.Empty(t, splitText("\n \n"))
+}
+
+func TestPollRetryDelayHonorsTelegramsRequest(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, retryDelay, pollRetryDelay(commerr.ErrUnavailable))
+	rateLimited := ctxerrors.Wrap(&telegram.APIError{
+		Code: 429, RetryAfter: 7 * time.Second,
+	}, "poll")
+	assert.Equal(t, 7*time.Second, pollRetryDelay(rateLimited))
+	tooShort := ctxerrors.Wrap(&telegram.APIError{
+		Code: 429, RetryAfter: time.Millisecond,
+	}, "poll")
+	assert.Equal(t, retryDelay, pollRetryDelay(tooShort))
+	tooLong := ctxerrors.Wrap(&telegram.APIError{
+		Code: 429, RetryAfter: time.Hour,
+	}, "poll")
+	assert.Equal(t, maxRetryDelay, pollRetryDelay(tooLong))
+}
+
 func TestTelegramSkipsQueuedUpdatesAndClosesPolling(t *testing.T) {
 	t.Parallel()
 	f := newBotFixture(t)
@@ -183,6 +277,52 @@ func TestTelegramSkipsQueuedUpdatesAndClosesPolling(t *testing.T) {
 	assert.Empty(t, f.seen)
 	require.Error(t, f.engine.Run(t.Context()))
 	require.Error(t, f.engine.Handle(t.Context(), chatUpdate("Closed")))
+}
+
+// A failed request at startup is retried like a failed poll later on, so a
+// short outage while the controller starts does not end the bot.
+func TestTelegramRetriesTheStartupRequest(t *testing.T) {
+	t.Parallel()
+	f := newBotFixture(t)
+	f.client.polls = make(chan int64, 4)
+	f.client.queued = []telegram.Update{chatUpdate("Old")}
+	f.client.skipFailures = 2
+	done := make(chan error, 1)
+	go func() { done <- f.engine.Run(t.Context()) }()
+	for _, expected := range []int64{-1, -1, -1, 11} {
+		select {
+		case offset := <-f.client.polls:
+			assert.Equal(t, expected, offset)
+		case <-time.After(10 * time.Second):
+			t.Fatal("Telegram did not poll")
+		}
+	}
+	f.engine.Close()
+	require.NoError(t, <-done)
+	assert.Empty(t, f.seen)
+}
+
+// Closing the bot while it is still retrying the startup request ends Run
+// cleanly.
+func TestTelegramCloseDuringStartupRetryStopsCleanly(t *testing.T) {
+	t.Parallel()
+	f := newBotFixture(t)
+	f.client.polls = make(chan int64, 4)
+	f.client.skipFailures = 1000
+	done := make(chan error, 1)
+	go func() { done <- f.engine.Run(t.Context()) }()
+	select {
+	case <-f.client.polls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Telegram did not poll")
+	}
+	f.engine.Close()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop")
+	}
 }
 
 func TestTelegramSystemResetClearsTheAppendedPrompt(t *testing.T) {

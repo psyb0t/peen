@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"strings"
 
@@ -40,8 +41,7 @@ func (e *Executor) RemovePath(
 		return RemovePathOutput{}, ctxerrors.Wrap(err, "resolve remove path")
 	}
 
-	if path == e.Workspace() || path == e.protectedDirectory ||
-		path == rootPath {
+	if e.isProtectedRoot(path) {
 		return RemovePathOutput{}, ctxerrors.Wrap(
 			commerr.ErrValidationFailed,
 			"refusing to remove the workspace root or filesystem root",
@@ -51,10 +51,18 @@ func (e *Executor) RemovePath(
 	e.mutation.Lock()
 	defer e.mutation.Unlock()
 
-	return e.removePathLocked(path, input)
+	return e.removePathLocked(ctx, path, input)
+}
+
+// isProtectedRoot reports the workspace, the protected session directory, or
+// the filesystem root, none of which removePath or movePath may take away.
+func (e *Executor) isProtectedRoot(path string) bool {
+	return path == e.Workspace() || path == e.protectedDirectory ||
+		path == rootPath
 }
 
 func (e *Executor) removePathLocked(
+	ctx context.Context,
 	path string,
 	input RemovePathInput,
 ) (RemovePathOutput, error) {
@@ -69,7 +77,7 @@ func (e *Executor) removePathLocked(
 
 	switch entryTypeOf(info.Mode()) {
 	case EntryTypeDirectory:
-		return e.removeDirectory(path, input)
+		return e.removeDirectory(ctx, path, input)
 	case EntryTypeFile:
 		return e.removeFile(path, input)
 	case EntryTypeSymlink, EntryTypeOther:
@@ -89,16 +97,16 @@ func (e *Executor) removeFile(
 		return RemovePathOutput{}, ctxerrors.Wrap(ErrHashRequired, path)
 	}
 
-	content, _, err := e.readRegularFile(path, int64(e.Limits().MaxWriteBytes))
+	currentHash, _, err := e.hashRegularFile(path)
 	if err != nil {
 		return RemovePathOutput{}, err
 	}
 
-	if err := e.requireObservedContent(path, content); err != nil {
+	if err := e.requireObservedHash(path, currentHash); err != nil {
 		return RemovePathOutput{}, err
 	}
 
-	if hashBytes(content) != input.ExpectedSHA256 {
+	if currentHash != input.ExpectedSHA256 {
 		return RemovePathOutput{}, ctxerrors.Wrap(ErrStaleHash, path)
 	}
 
@@ -122,6 +130,7 @@ func (e *Executor) removeLink(path string) (RemovePathOutput, error) {
 // removeDirectory removes an empty directory outright, or a non-empty one
 // only when Recursive is set and its entry count fits MaxRemoveEntries.
 func (e *Executor) removeDirectory(
+	ctx context.Context,
 	path string,
 	input RemovePathInput,
 ) (RemovePathOutput, error) {
@@ -136,7 +145,7 @@ func (e *Executor) removeDirectory(
 		return e.removeEmptyDirectory(path)
 	}
 
-	return e.removeDirectoryTree(path)
+	return e.removeDirectoryTree(ctx, path)
 }
 
 func (e *Executor) removeEmptyDirectory(path string) (RemovePathOutput, error) {
@@ -156,13 +165,18 @@ func (e *Executor) removeEmptyDirectory(path string) (RemovePathOutput, error) {
 	return RemovePathOutput{Path: path, Removed: removedOne}, nil
 }
 
-func (e *Executor) removeDirectoryTree(path string) (RemovePathOutput, error) {
-	total, err := e.countTreeEntries(path)
+func (e *Executor) removeDirectoryTree(
+	ctx context.Context,
+	path string,
+) (RemovePathOutput, error) {
+	limit := e.Limits().MaxRemoveEntries
+
+	total, err := e.countTreeEntries(ctx, path, limit)
 	if err != nil {
 		return RemovePathOutput{}, err
 	}
 
-	if total > e.Limits().MaxRemoveEntries {
+	if total > limit {
 		return RemovePathOutput{}, ctxerrors.Wrap(
 			ErrLimitExceeded,
 			"too many entries to remove",
@@ -177,8 +191,15 @@ func (e *Executor) removeDirectoryTree(path string) (RemovePathOutput, error) {
 }
 
 // countTreeEntries counts every filesystem node under root, root included,
-// so the reported total matches what a subsequent RemoveAll deletes.
-func (e *Executor) countTreeEntries(root string) (int, error) {
+// so the reported total matches what a subsequent RemoveAll deletes. The walk
+// stops as soon as the count passes limit, and the returned count is then
+// limit+1: the caller only needs to know the tree is too large. A canceled
+// ctx stops the walk.
+func (e *Executor) countTreeEntries(
+	ctx context.Context,
+	root string,
+	limit int,
+) (int, error) {
 	count := 0
 
 	err := e.walkDir(
@@ -188,11 +209,22 @@ func (e *Executor) countTreeEntries(root string) (int, error) {
 				return err
 			}
 
+			if err := ctx.Err(); err != nil {
+				return ctxerrors.Wrap(err, "count directory tree canceled")
+			}
+
 			count++
+			if count > limit {
+				return errTreeTooLarge
+			}
 
 			return nil
 		},
 	)
+	if errors.Is(err, errTreeTooLarge) {
+		return count, nil
+	}
+
 	if err != nil {
 		return 0, wrapPathError(err, "walk directory tree")
 	}

@@ -2,8 +2,9 @@ package oneshot
 
 import "errors"
 
-// ErrQuestionUnanswerable reports that the agent asked a question while no
-// terminal was attached to answer it, so the run cancelled the turn.
+// ErrQuestionUnanswerable reports that the agent asked a question that got no
+// answer, so the run cancelled the turn. No terminal was attached, or the
+// user gave an empty answer, or the input ended or failed.
 var ErrQuestionUnanswerable = errors.New(
-	"the agent asked a question and no terminal is attached to answer it",
+	"the agent asked a question that was not answered",
 )

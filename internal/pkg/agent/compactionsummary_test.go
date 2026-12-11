@@ -30,6 +30,21 @@ func TestSummaryMessageTextWrapsAndCleansTheSummary(t *testing.T) {
 			want:    "<summary>\n- a\n</summary>",
 		},
 		{
+			name:    "markdown section heading stays",
+			summary: "## Open work\n- a",
+			want:    "<summary>\n## Open work\n- a\n</summary>",
+		},
+		{
+			name:    "hash line of content stays",
+			summary: "#include <stdio.h>\n- a",
+			want:    "<summary>\n#include <stdio.h>\n- a\n</summary>",
+		},
+		{
+			name:    "deeper markdown title",
+			summary: "## Summary of work\n- a",
+			want:    "<summary>\n- a\n</summary>",
+		},
+		{
 			name:    "list heading stays",
 			summary: "User messages, in order:\n1. do it",
 			want:    "<summary>\nUser messages, in order:\n1. do it\n</summary>",

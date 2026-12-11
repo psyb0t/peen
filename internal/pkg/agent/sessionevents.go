@@ -11,15 +11,6 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/runtimecontext"
 )
 
-const (
-	sessionEventsOpenTag     = events.PromptOpenTag
-	sessionEventsCloseTag    = events.PromptCloseTag
-	eventElementOpen         = events.PromptElementOpen
-	eventElementClose        = events.PromptElementClose
-	sessionEventsPreamble    = events.PromptPreamble
-	sessionEventsDroppedLead = events.PromptDroppedLead
-)
-
 // injectSessionEvents drains the session's pending events at a tool boundary
 // and returns them as one coalesced message. Coalescing matters: a burst of
 // finishing jobs must not become one message per job.
@@ -32,9 +23,12 @@ func (p *preparedTurn) injectSessionEvents(
 	// A workflow tool phase runs on a buffering turn with no store of its
 	// own and drains through the runtime instead, so only a turn with
 	// neither path has no durable session to read.
-	if p.opened == nil || p.opened.Session == nil || p.turn == nil ||
-		(p.drainNotices == nil && p.turn.store == nil) {
+	if !p.hasNoticeSource() {
 		return nil, nil //nolint:nilnil // No durable session has notices.
+	}
+
+	if p.peekNotices != nil {
+		return p.injectClaimedSessionEvents(ctx)
 	}
 
 	batch, err := p.drainSessionEvents(ctx)
@@ -63,6 +57,60 @@ func (p *preparedTurn) injectSessionEvents(
 	if content == "" {
 		return nil, nil //nolint:nilnil // Only turn-end notices: no injection.
 	}
+
+	return &elelem.MessageInjection{
+		Type:    elelem.RoleUser,
+		Content: content,
+	}, nil
+}
+
+// hasNoticeSource reports whether the turn can read a durable session's
+// notices, through the runtime or through its own store.
+func (p *preparedTurn) hasNoticeSource() bool {
+	if p.opened == nil || p.opened.Session == nil || p.turn == nil {
+		return false
+	}
+
+	return p.drainNotices != nil || p.peekNotices != nil ||
+		p.turn.store != nil
+}
+
+// injectClaimedSessionEvents reads the pending notices without consuming
+// them. The injected message carries their IDs, and the checkpoint that stores
+// it delivers them, so a failure between the read and that write loses
+// nothing. Notices only a turn end recorded stay pending for the next turn's
+// opening.
+func (p *preparedTurn) injectClaimedSessionEvents(
+	ctx context.Context,
+) (*elelem.MessageInjection, error) {
+	sessionID := p.opened.Session.ID
+
+	peeked, err := p.peekNotices(ctx, sessionID)
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "read pending session notices")
+	}
+
+	batch, content := p.noticeClaims.claim(peeked, renderModelEvents)
+	if content == "" {
+		return nil, nil //nolint:nilnil // Nothing new for the model.
+	}
+
+	if err := p.turn.emit(ctx, EventTypeSessionEvents, sessionEventsPayload{
+		Notices: batch.Notices,
+		Dropped: batch.Dropped,
+	}); err != nil {
+		return nil, ctxerrors.Wrap(err, "emit delivered session events")
+	}
+
+	if p.ackNotices != nil {
+		p.ackNotices(sessionID, batch)
+	}
+
+	runtimecontext.Logger(ctx).Info(
+		"session events delivered",
+		"event_count", len(batch.Notices),
+		"dropped_count", batch.Dropped,
+	)
 
 	return &elelem.MessageInjection{
 		Type:    elelem.RoleUser,
@@ -124,6 +172,3 @@ func sessionNoticeBatch(notices []*models.SessionNotice) events.Batch {
 func renderSessionEvents(batch events.Batch) string {
 	return events.RenderPrompt(batch)
 }
-
-// sessionEventPrompt is one untrusted notice rendered as a JSON value.
-type sessionEventPrompt = events.PromptEvent

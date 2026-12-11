@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	directoryReplayPageSize = 128
 	// toolCountWarning is the tool count above which an agent's tool list
 	// is large enough to cost room and tool choice accuracy, so Peen warns.
 	toolCountWarning = 30

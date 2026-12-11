@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,21 @@ const (
 	// not one per thousand lines.
 	jobOutputBatchLines = 10000
 	jobOutputBatchBytes = 1 << 20
+
+	// jobOutputQueueMaxLines and jobOutputQueueMaxBytes bound the output a
+	// stream holds while the store catches up: several store batches' worth,
+	// so ordinary bursts never lose a line.
+	jobOutputQueueMaxLines = 4 * jobOutputBatchLines
+	jobOutputQueueMaxBytes = 4 * jobOutputBatchBytes
+
+	// jobOutputDroppedFormat is the line that stands in for output dropped
+	// because it arrived faster than it could be stored.
+	jobOutputDroppedFormat = "[%d lines dropped: output arrived faster " +
+		"than it could be stored]"
+
+	// defaultMaxFinishedJobs is how many finished jobs a registry keeps in
+	// memory for listJobs and readJobOutput.
+	defaultMaxFinishedJobs = 256
 
 	// jobEventSource identifies this package as the origin of job.* events.
 	jobEventSource = events.JobSource
@@ -182,21 +198,8 @@ func (j *Job) Snapshot() JobSnapshot {
 	}
 }
 
-// Done reports the channel this package closes exactly once, the moment the
+// Done returns the channel this package closes exactly once, the moment the
 // job leaves JobStateRunning.
-// ReadStdout returns a bounded window of the job's stdout from a 1-based
-// cursor, the cursor to resume from, and how many lines were dropped before
-// the window. It exists so a reader outside a turn, such as the HTTP job
-// endpoints, can follow a job without constructing a JobExecutor.
-func (j *Job) ReadStdout(cursor, maxLines int) ([]string, int, int) {
-	return j.stdout.Read(cursor, maxLines)
-}
-
-// ReadStderr is ReadStdout for the job's stderr.
-func (j *Job) ReadStderr(cursor, maxLines int) ([]string, int, int) {
-	return j.stderr.Read(cursor, maxLines)
-}
-
 func (j *Job) Done() <-chan struct{} {
 	return j.done
 }
@@ -258,6 +261,10 @@ type JobRegistry struct {
 
 	mu   sync.RWMutex
 	jobs map[uuid.UUID]*Job
+
+	// maxFinishedJobs is how many finished jobs stay in memory. The store
+	// keeps every job; this registry only serves the recent ones.
+	maxFinishedJobs int
 }
 
 // SetObserver configures lifecycle persistence for jobs this registry starts.
@@ -308,6 +315,8 @@ func NewJobRegistry(
 		cmdr:      commander.New(),
 		metrics:   collector,
 		jobs:      map[uuid.UUID]*Job{},
+
+		maxFinishedJobs: defaultMaxFinishedJobs,
 	}, nil
 }
 
@@ -354,7 +363,10 @@ func (r *JobRegistry) Start(
 		commander.WithStream(stdoutCh, stderrCh),
 	)
 	if err != nil {
-		return nil, ctxerrors.Wrap(ErrCommandStartFailed, "launch command")
+		return nil, ctxerrors.Wrap(
+			errors.Join(ErrCommandStartFailed, err),
+			"launch command",
+		)
 	}
 
 	job := r.newJob(process, input)
@@ -385,6 +397,7 @@ func (r *JobRegistry) Start(
 
 	r.mu.Lock()
 	r.jobs[job.ID] = job
+	r.evictFinishedJobsLocked()
 	r.mu.Unlock()
 	r.metrics.JobStarted(persistCtx)
 
@@ -509,15 +522,38 @@ type jobOutputQueue struct {
 	records []JobOutputRecord
 	closed  bool
 	ready   chan struct{}
+
+	// maxLines and maxBytes bound what waits for the store. Past either,
+	// the oldest waiting lines are dropped and counted in dropped.
+	maxLines int
+	maxBytes int
+	bytes    int
+	dropped  int
 }
 
 func newJobOutputQueue() *jobOutputQueue {
-	return &jobOutputQueue{ready: make(chan struct{}, 1)}
+	return &jobOutputQueue{
+		ready:    make(chan struct{}, 1),
+		maxLines: jobOutputQueueMaxLines,
+		maxBytes: jobOutputQueueMaxBytes,
+	}
 }
 
+// push queues one line. Past maxLines or maxBytes the oldest waiting lines
+// are dropped and counted, so a process that prints faster than the store
+// commits cannot grow this queue without bound.
 func (q *jobOutputQueue) push(record JobOutputRecord) {
 	q.mu.Lock()
 	q.records = append(q.records, record)
+	q.bytes += len(record.Content)
+
+	for len(q.records) > 1 &&
+		(len(q.records) > q.maxLines || q.bytes > q.maxBytes) {
+		q.bytes -= len(q.records[0].Content)
+		q.records[0] = JobOutputRecord{}
+		q.records = q.records[1:]
+		q.dropped++
+	}
 	q.mu.Unlock()
 	q.signal()
 }
@@ -536,15 +572,25 @@ func (q *jobOutputQueue) signal() {
 	}
 }
 
-// take waits for queued lines and returns all of them. It reports false once
-// the stream has ended and every line was taken.
+// take waits for queued lines and returns all of them, after one line that
+// says how many were dropped when any were. It reports false once the stream
+// has ended and every line was taken.
 func (q *jobOutputQueue) take() ([]JobOutputRecord, bool) {
 	for {
 		q.mu.Lock()
 		records := q.records
 		closed := q.closed
+		dropped := q.dropped
 		q.records = nil
+		q.bytes = 0
+		q.dropped = 0
 		q.mu.Unlock()
+
+		if dropped > 0 && len(records) > 0 {
+			marker := records[0]
+			marker.Content = fmt.Sprintf(jobOutputDroppedFormat, dropped)
+			records = append([]JobOutputRecord{marker}, records...)
+		}
 
 		if len(records) > 0 {
 			return records, true
@@ -635,8 +681,36 @@ func (r *JobRegistry) Get(id uuid.UUID) (*Job, bool) {
 	return job, ok
 }
 
-// List returns every job this registry has ever started, in no particular
-// order.
+// evictFinishedJobsLocked drops the jobs that ended first once more than
+// maxFinishedJobs have ended, so a long session does not keep every finished
+// job's output buffers in memory. A running job is never dropped, and the
+// store keeps every job. The caller holds r.mu.
+func (r *JobRegistry) evictFinishedJobsLocked() {
+	finished := make([]JobSnapshot, 0, len(r.jobs))
+
+	for _, job := range r.jobs {
+		snapshot := job.Snapshot()
+		if snapshot.State != JobStateRunning {
+			finished = append(finished, snapshot)
+		}
+	}
+
+	if len(finished) <= r.maxFinishedJobs {
+		return
+	}
+
+	slices.SortFunc(finished, func(a, b JobSnapshot) int {
+		return a.EndedAt.Compare(b.EndedAt)
+	})
+
+	for _, snapshot := range finished[:len(finished)-r.maxFinishedJobs] {
+		delete(r.jobs, snapshot.ID)
+	}
+}
+
+// List returns every job this registry still holds, in no particular order.
+// Finished jobs past the retention bound are no longer held; the store keeps
+// them.
 func (r *JobRegistry) List() []*Job {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -649,23 +723,13 @@ func (r *JobRegistry) List() []*Job {
 	return jobs
 }
 
-// Signal asks one job to stop or die. Found is false when id names no job
-// in this session. Signalling a job that is not running is a no-op: it
-// reports the job's current (terminal) state rather than failing, and
-// signalling a running job dispatches the request asynchronously and
-// reports JobStateRunning, since the process has not necessarily exited by
-// the time this call returns.
-func (r *JobRegistry) Signal(
-	ctx context.Context,
-	id uuid.UUID,
-	signal JobSignal,
-) (JobSnapshot, bool) {
-	snapshot, found, _ := r.SignalContext(ctx, id, signal)
-
-	return snapshot, found
-}
-
-// SignalContext persists the request before it dispatches a process signal.
+// SignalContext asks one job to stop or die and persists the request before
+// it dispatches a process signal. Found is false when id names no job in this
+// session. Signalling a job that is not running is a no-op: it reports the
+// job's current (terminal) state rather than failing, and signalling a
+// running job dispatches the request asynchronously and reports
+// JobStateRunning, since the process has not necessarily exited by the time
+// this call returns.
 func (r *JobRegistry) SignalContext(
 	ctx context.Context,
 	id uuid.UUID,
@@ -995,7 +1059,7 @@ func classifyJobResult(err error) (JobState, int) {
 
 // exitCodeFromWaitError recovers the numeric exit code commander v0.5.8
 // folds into its wrapped error text. Process.Wait's handleWaitError (see
-// .research_files/commander/process_core.go) extracts
+// vendor/github.com/psyb0t/commander/process_core.go) extracts
 // *exec.ExitError.ExitCode() and immediately discards the typed value into
 // a "(exit %d): <stderr>" message wrapped around commerr.ErrFailed, so the
 // error chain never carries the original *exec.ExitError; errors.As cannot

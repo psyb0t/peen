@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -84,17 +85,19 @@ func TestStoreDurableReplayReadsEverySessionOwnedTable(t *testing.T) {
 	other := newTestSession(ctx, t, store)
 
 	const (
-		contextHash = "durable-replay-context"
-		promptHash  = "durable-replay-prompt"
+		contextManifest = `[{"kind":"rules","name":"AGENTS.md",` +
+			`"source":"/w/AGENTS.md","priority":1,"hash":"h"}]`
+		contextContent = "resolved context"
 	)
 
+	contextHash := ContextSnapshotHash(contextManifest, contextContent)
+	promptHash := PromptSnapshotHash("effective prompt")
 	workerGenerationID := uuid.New().String()
 
 	require.NoError(t, store.SaveContextSnapshot(ctx, &models.ContextSnapshot{
-		Hash: contextHash,
-		ManifestJSON: `[{"kind":"rules","name":"AGENTS.md",` +
-			`"source":"/w/AGENTS.md","priority":1,"hash":"h"}]`,
-		ResolvedContent: "resolved context",
+		Hash:            contextHash,
+		ManifestJSON:    contextManifest,
+		ResolvedContent: contextContent,
 	}))
 	require.NoError(t, store.SavePromptSnapshot(ctx, &models.PromptSnapshot{
 		Hash:            promptHash,
@@ -257,4 +260,40 @@ func TestStoreRefusesSessionNoticeDataThatCannotReplayThroughTheAPI(t *testing.T
 	)
 	require.NoError(t, err)
 	assert.Empty(t, page.Items)
+}
+
+// A page that starts near the largest int has no row after it. The probe for
+// a following page must not wrap around into the first rows.
+func TestListEventsAnswersAnEmptyPageForAnOverflowingOffset(t *testing.T) {
+	t.Parallel()
+	fixture := newExecutionFixture(t)
+	lease, err := fixture.store.RestoreExecutionTurn(t.Context(),
+		fixture.sessionID, fixture.root.ID,
+		RestoreExecutionTurnInput{OwnerGenerationID: uuid.New()})
+	require.NoError(t, err)
+
+	inputs := make([]EventInput, 0, 8)
+	for range 8 {
+		inputs = append(inputs, EventInput{
+			EventType: "example.event", PayloadJSON: `{}`,
+		})
+	}
+
+	require.NoError(t, fixture.store.AppendCheckpoint(t.Context(), lease,
+		nil, inputs))
+
+	first, err := fixture.store.ListEvents(t.Context(), fixture.sessionID,
+		ListEventsOptions{Limit: 5})
+	require.NoError(t, err)
+	require.NotEmpty(t, first.Items, "the fixture has events to wrap onto")
+
+	for _, offset := range []int{
+		math.MaxInt, math.MaxInt - 1, math.MaxInt - 4, math.MaxInt - 5,
+	} {
+		page, err := fixture.store.ListEvents(t.Context(), fixture.sessionID,
+			ListEventsOptions{Limit: 5, Offset: offset})
+		require.NoError(t, err, "offset %d", offset)
+		assert.Empty(t, page.Items, "offset %d", offset)
+		assert.False(t, page.HasMore, "offset %d", offset)
+	}
 }

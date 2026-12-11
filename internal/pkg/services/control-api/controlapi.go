@@ -32,10 +32,19 @@ const (
 	// readinessProbeInterval bounds how often the service checks whether its
 	// own listener is accepting connections.
 	readinessProbeInterval = 20 * time.Millisecond
-	readinessProbeTimeout  = 2 * time.Second
+
+	// readinessSlowAfter is how long the probe runs before it logs that the
+	// listener is slow. It keeps probing until the service stops.
+	readinessSlowAfter = 2 * time.Second
+
+	// readinessDialTimeout bounds one probe connection attempt.
+	readinessDialTimeout = time.Second
 )
 
 type serviceDependencies struct {
+	// readinessSlowAfter replaces readinessSlowAfter in tests.
+	readinessSlowAfter time.Duration
+
 	handoff   *control.Handoff
 	inProcess *control.InProcessEndpoint
 	listen    func(
@@ -109,7 +118,11 @@ func (s *ControlAPI) Run(ctx context.Context) error {
 	ctx = ctxscope.Set(ctx, ctxscope.Attr("service", ServiceName))
 	logger := ctxscope.GetLogger(ctx)
 
-	core, err := s.dependencies.handoff.Await(ctx)
+	// Holding the Core until serving has ended keeps control-core from closing
+	// SQLite while requests still drain after the context is cancelled.
+	core, release, err := s.dependencies.handoff.Acquire(ctx)
+	defer release()
+
 	if err != nil {
 		return ctxerrors.Wrap(err, "await the control core")
 	}
@@ -239,16 +252,25 @@ func (s *ControlAPI) signalReadyWhenListening(
 	ctx context.Context,
 	listenAddress string,
 ) {
-	probeCtx, cancel := context.WithTimeout(ctx, readinessProbeTimeout)
-	defer cancel()
-
 	address := control.DialableAddress(listenAddress)
+
+	slowAfter := s.dependencies.readinessSlowAfter
+	if slowAfter <= 0 {
+		slowAfter = readinessSlowAfter
+	}
+
+	slow := time.NewTimer(slowAfter)
+	defer slow.Stop()
 
 	ticker := time.NewTicker(readinessProbeInterval)
 	defer ticker.Stop()
 
 	for {
-		connection, err := s.dependencies.dial(probeCtx, networkTCP, address)
+		dialCtx, cancel := context.WithTimeout(ctx, readinessDialTimeout)
+		connection, err := s.dependencies.dial(dialCtx, networkTCP, address)
+
+		cancel()
+
 		if err == nil {
 			if closeErr := connection.Close(); closeErr != nil {
 				ctxscope.GetLogger(ctx).Warn(
@@ -264,14 +286,16 @@ func (s *ControlAPI) signalReadyWhenListening(
 
 		select {
 		case <-ticker.C:
-		case <-probeCtx.Done():
+		case <-slow.C:
+			// The probe keeps going: a slow start is not a failed one, and
+			// readiness is what the service manager waits for.
 			ctxscope.GetLogger(ctx).Warn(
-				"control API readiness probe gave up",
+				"control API listener is slow to accept connections",
 				"reason", "listener_not_accepting",
 				"listen_address", listenAddress,
 				"err", err,
 			)
-
+		case <-ctx.Done():
 			return
 		}
 	}

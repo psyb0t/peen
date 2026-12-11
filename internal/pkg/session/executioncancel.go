@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
@@ -40,7 +41,10 @@ func (s *Store) cancelNativeChildTree(
 		return ctxerrors.Wrap(err, "read cancelled child subtree")
 	}
 
-	for _, member := range members {
+	// Descendants settle before their ancestors, so each one's report reaches
+	// a parent that is still open and the parent's sweep of unread inbox rows
+	// accounts for it. Subtree lists ancestors first.
+	for _, member := range slices.Backward(members) {
 		execution, err := s.findExecution(ctx, tx, run.SessionID, member.ID)
 		if err != nil {
 			return ctxerrors.Wrap(err, "read cancelled execution context")
@@ -168,14 +172,15 @@ func (s *Store) cancelExecutionAgentRun(
 	now := s.now()
 	repository := tx.AgentRun
 
-	// A run that a restart interrupted still carries that classification.
-	// The cancellation replaces it, so the record and its terminal event say
-	// the run was cancelled.
+	// A run that a restart interrupted still carries that classification and
+	// its failure detail. The cancellation replaces both, so the record and
+	// its terminal event say the run was cancelled.
 	_, err = repository.WithContext(ctx).Where(
 		repository.SessionID.Eq(run.SessionID), repository.ID.Eq(run.ID),
 	).UpdateSimple(
 		repository.State.Value(string(models.AgentRunStateCancelled)),
 		repository.FailureClassification.Value(TurnFailureCancelled),
+		repository.FailureDetail.Value(""),
 		repository.CancelRequested.Value(true), repository.EndedAt.Value(now),
 	)
 	if err != nil {
@@ -184,6 +189,7 @@ func (s *Store) cancelExecutionAgentRun(
 
 	run.State = models.AgentRunStateCancelled
 	run.FailureClassification = TurnFailureCancelled
+	run.FailureDetail = ""
 	run.CancelRequested, run.EndedAt = true, &now
 
 	if err := s.closeChildToolCalls(ctx, tx, run); err != nil {

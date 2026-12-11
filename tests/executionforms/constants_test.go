@@ -34,6 +34,10 @@ const (
 	executionFormsShutdownTimeout = 15 * time.Second
 	executionFormsPollInterval    = 10 * time.Millisecond
 
+	// executionFormsRequestTimeout bounds one readiness request, which is
+	// longer than the gap between polls so a slow answer is still an answer.
+	executionFormsRequestTimeout = time.Second
+
 	// executionFormsTurnTimeout bounds one complete turn, which is a longer
 	// wait than startup: the controller launches a worker, the worker runs the
 	// model, and only then does the completion event arrive. Reusing the

@@ -3,6 +3,9 @@ package control_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -248,17 +251,76 @@ func TestConversationSendsOnlyMessageToAnExistingWorkspaceSession(
 	conversation, err := control.NewConversation(fixture.registry,
 		fixture.router, fixture.feed)
 	require.NoError(t, err)
+	built := 0
 	result, err := conversation.Run(t.Context(), control.ConversationRequest{
-		Workspace:      fixture.launcher.workspace,
-		Message:        agent.MessageRequest{Message: routedMessage},
-		CreatedMessage: &agent.MessageRequest{Message: "history"},
+		Workspace: fixture.launcher.workspace,
+		Message:   agent.MessageRequest{Message: routedMessage},
+		CreatedMessage: func() (agent.MessageRequest, error) {
+			built++
+
+			return agent.MessageRequest{}, commerr.ErrValidationFailed
+		},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, fixture.sessionID, result.SessionID)
+	assert.Zero(t, built, "an existing session never builds the history")
 	require.Len(t, fixture.launcher.workers, 1)
 	turns := fixture.launcher.workers[0].turns
 	require.Len(t, turns, 1)
 	assert.Equal(t, routedMessage, turns[0].Message)
+}
+
+func TestConversationRefusedHistoryCreatesNoSession(t *testing.T) {
+	fixture := newRoutingFixture(t)
+	conversation, err := control.NewConversation(fixture.registry,
+		fixture.router, fixture.feed)
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name    string
+		build   func() (agent.MessageRequest, error)
+		wantErr error
+	}{
+		{
+			name: "history refused",
+			build: func() (agent.MessageRequest, error) {
+				return agent.MessageRequest{}, ctxerrors.Wrap(
+					commerr.ErrValidationFailed, "history")
+			},
+			wantErr: commerr.ErrValidationFailed,
+		},
+		{
+			name: "privileged history",
+			build: func() (agent.MessageRequest, error) {
+				return agent.MessageRequest{System: true}, nil
+			},
+			wantErr: commerr.ErrValidationFailed,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := filepath.Join(fixture.launcher.workspace,
+				strings.ReplaceAll(tc.name, " ", "-"))
+			require.NoError(t, os.Mkdir(workspace, 0o750))
+
+			_, err := conversation.Run(t.Context(),
+				control.ConversationRequest{
+					Workspace:      workspace,
+					Message:        agent.MessageRequest{Message: routedMessage},
+					CreatedMessage: tc.build,
+				})
+			require.ErrorIs(t, err, tc.wantErr)
+
+			opened, err := fixture.store.OpenWorkspace(t.Context(), workspace,
+				session.OpenSessionOptions{
+					RootAgent: testRootAgent, ModelID: testDefaultModel,
+				})
+			require.NoError(t, err)
+			assert.True(t, opened.Created,
+				"the refused request left no session behind")
+		})
+	}
 }
 
 func TestConversationRefusesAmbiguousAndPrivilegedRouting(t *testing.T) {
@@ -273,8 +335,9 @@ func TestConversationRefusesAmbiguousAndPrivilegedRouting(t *testing.T) {
 		{SessionID: fixture.sessionID, Message: agent.MessageRequest{System: true}},
 		{SessionID: fixture.sessionID, Message: agent.MessageRequest{To: &fixture.sessionID}},
 		{SessionID: fixture.sessionID, Message: agent.MessageRequest{Origin: &agent.TurnOrigin{}}},
-		{SessionID: fixture.sessionID, CreatedMessage: &agent.MessageRequest{}},
-		{Workspace: fixture.launcher.workspace, CreatedMessage: &agent.MessageRequest{System: true}},
+		{SessionID: fixture.sessionID, CreatedMessage: func() (agent.MessageRequest, error) {
+			return agent.MessageRequest{}, nil
+		}},
 	} {
 		_, err := conversation.Run(t.Context(), input)
 		require.ErrorIs(t, err, commerr.ErrValidationFailed)

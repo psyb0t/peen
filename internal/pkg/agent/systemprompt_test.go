@@ -89,7 +89,7 @@ func TestLoadSystemPrompt(t *testing.T) {
 	t.Run("no configuration directory uses the embedded default", func(t *testing.T) {
 		t.Parallel()
 
-		prompt, err := LoadSystemPrompt("")
+		prompt, err := loadSystemPrompt("", defaultSystemPrompt)
 		require.NoError(t, err)
 		assert.Equal(t, defaultSystemPrompt, prompt)
 	})
@@ -97,7 +97,7 @@ func TestLoadSystemPrompt(t *testing.T) {
 	t.Run("a directory with neither file uses the default", func(t *testing.T) {
 		t.Parallel()
 
-		prompt, err := LoadSystemPrompt(t.TempDir())
+		prompt, err := loadSystemPrompt(t.TempDir(), defaultSystemPrompt)
 		require.NoError(t, err)
 		assert.Equal(t, defaultSystemPrompt, prompt)
 	})
@@ -113,7 +113,7 @@ func TestLoadSystemPrompt(t *testing.T) {
 			"  "+systemPromptTestReplacement+"\n",
 		)
 
-		prompt, err := LoadSystemPrompt(directory)
+		prompt, err := loadSystemPrompt(directory, defaultSystemPrompt)
 		require.NoError(t, err)
 		assert.Equal(t, systemPromptTestReplacement, prompt)
 		assert.NotContains(t, prompt, defaultSystemPrompt)
@@ -130,7 +130,7 @@ func TestLoadSystemPrompt(t *testing.T) {
 			systemPromptTestAddition,
 		)
 
-		prompt, err := LoadSystemPrompt(directory)
+		prompt, err := loadSystemPrompt(directory, defaultSystemPrompt)
 		require.NoError(t, err)
 		assert.Contains(t, prompt, defaultSystemPrompt)
 		assert.Contains(t, prompt, systemPromptTestAddition)
@@ -153,7 +153,7 @@ func TestLoadSystemPrompt(t *testing.T) {
 			systemPromptTestAddition,
 		)
 
-		prompt, err := LoadSystemPrompt(directory)
+		prompt, err := loadSystemPrompt(directory, defaultSystemPrompt)
 		require.NoError(t, err)
 		assert.Equal(
 			t,
@@ -210,7 +210,7 @@ func TestLoadSystemPromptRejectsUnusableFiles(t *testing.T) {
 				writePromptFile(t, directory, tc.file, tc.content)
 			}
 
-			_, err := LoadSystemPrompt(directory)
+			_, err := loadSystemPrompt(directory, defaultSystemPrompt)
 			require.ErrorIs(t, err, ErrSystemPromptInvalid)
 		})
 	}

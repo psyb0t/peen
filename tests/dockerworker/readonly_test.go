@@ -139,15 +139,14 @@ func assertReadonlyRequest(
 	assert.True(t, create.NoNewPrivileges)
 	assert.NotContains(t, create.Env, "PEEN_WORKER_ALLOW_SUDO")
 
-	targets := make([]string, 0, len(create.Mounts))
-	for _, mount := range create.Mounts {
-		targets = append(targets, mount.Target)
-	}
-
 	assert.ElementsMatch(
 		t,
-		[]string{paths.workspace, paths.config, sessionSocketDir},
-		targets,
+		[]worker.Mount{
+			{Source: paths.workspace, Target: paths.workspace},
+			{Source: paths.config, Target: paths.config, ReadOnly: true},
+			{Source: sessionSocketDir, Target: sessionSocketDir},
+		},
+		create.Mounts,
 		"a readonly worker receives the same three mounts as a sealed one",
 	)
 }

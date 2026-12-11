@@ -90,7 +90,10 @@ const (
 	dockerSocketPath    = "/var/run/docker.sock"
 )
 
-var errRegistryNotReady = errors.New("the local registry did not answer")
+var (
+	errRegistryNotReady = errors.New("the local registry did not answer")
+	errEndpointNotReady = errors.New("the endpoint did not answer as expected")
+)
 
 // suite is the infrastructure TestMain starts once.
 //
@@ -344,10 +347,8 @@ func (s *installerSuite) teardown(ctx context.Context) error {
 	if s.image != "" {
 		removeImageIfPresent(ctx, s.image, &failures)
 	}
-	if len(failures) == 0 {
-		if err := os.RemoveAll(s.runDir); err != nil {
-			failures = append(failures, err.Error())
-		}
+	if err := os.RemoveAll(s.runDir); err != nil {
+		failures = append(failures, err.Error())
 	}
 	if len(failures) > 0 {
 		return ctxerrors.New(strings.Join(failures, "; "))
@@ -389,10 +390,15 @@ func waitForStatus(ctx context.Context, address string, want int) error {
 				return nil
 			}
 		}
-		time.Sleep(readinessInterval)
+
+		select {
+		case <-ctx.Done():
+			return ctxerrors.Wrapf(ctx.Err(), "wait for %s to answer %d", address, want)
+		case <-time.After(readinessInterval):
+		}
 	}
 
-	return ctxerrors.Wrapf(errRegistryNotReady, "%s did not answer %d", address, want)
+	return ctxerrors.Wrapf(errEndpointNotReady, "%s did not answer %d", address, want)
 }
 
 func closeBody(response *http.Response) {

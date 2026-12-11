@@ -33,6 +33,17 @@ const (
 	fieldMessage = "msg"
 	fieldSource  = "source"
 
+	// fieldSessionID and fieldGenerationID are the identity keys Relay
+	// stamps from what the controller launched. A worker's own copies are
+	// dropped, because the worker is not trusted to name its session.
+	fieldSessionID    = "session_id"
+	fieldGenerationID = "worker_generation_id"
+
+	// fieldRelayedFrom marks every relayed record as worker-supplied, so a
+	// reader can tell it from a controller record.
+	fieldRelayedFrom  = "relayed_from"
+	relayedFromWorker = "worker"
+
 	// workerOutputMessage labels a line the worker did not write through slog,
 	// such as output from a subprocess it started.
 	workerOutputMessage = "worker output"
@@ -54,7 +65,9 @@ const (
 // It returns when the stream ends, so callers run it on its own goroutine and
 // close the stream to stop it. Every relayed record keeps the worker's own
 // level and message and gains the session and generation that produced it, so
-// an operator reading one audit file can tell which worker spoke.
+// an operator reading one audit file can tell which worker spoke. A worker's
+// own session and generation keys are dropped, and every relayed record is
+// marked as worker-supplied.
 func Relay(
 	ctx context.Context,
 	stream io.Reader,
@@ -63,8 +76,8 @@ func Relay(
 ) {
 	ctx = ctxscope.Set(
 		ctx,
-		ctxscope.Attr("session_id", sessionID.String()),
-		ctxscope.Attr("worker_generation_id", generationID.String()),
+		ctxscope.Attr(fieldSessionID, sessionID.String()),
+		ctxscope.Attr(fieldGenerationID, generationID.String()),
 	)
 	logger := ctxscope.GetLogger(ctx)
 
@@ -134,12 +147,25 @@ func relayLine(ctx context.Context, line []byte) {
 			workerOutputMessage,
 			fieldWorkerOutput, string(line),
 			"reason", reasonUnstructuredOutput,
+			fieldRelayedFrom, relayedFromWorker,
 		)
 
 		return
 	}
 
 	logger.LogAttrs(ctx, level, message, attrs...)
+}
+
+// isReservedKey reports a worker field the relay does not copy: the fields it
+// restates itself and the identity keys it stamps.
+func isReservedKey(key string) bool {
+	switch key {
+	case fieldMessage, fieldLevel, fieldTime, fieldSource,
+		fieldSessionID, fieldGenerationID, fieldRelayedFrom:
+		return true
+	default:
+		return false
+	}
 }
 
 // decodeRecord turns one JSON log line into the parts needed to re-emit it.
@@ -167,13 +193,14 @@ func decodeRecord(line []byte) (slog.Level, string, []slog.Attr, bool) {
 	for key, value := range fields {
 		// The controller stamps its own time, and its own source location
 		// would otherwise be overwritten by the worker's.
-		if key == fieldMessage || key == fieldLevel ||
-			key == fieldTime || key == fieldSource {
+		if isReservedKey(key) {
 			continue
 		}
 
 		attrs = append(attrs, slog.Any(key, value))
 	}
+
+	attrs = append(attrs, slog.String(fieldRelayedFrom, relayedFromWorker))
 
 	return level, message, attrs, true
 }

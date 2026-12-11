@@ -1,12 +1,18 @@
 package mcptools
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/elelem"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -162,6 +168,67 @@ func TestRefreshDoesNotRetryAServerThatNeverStarted(t *testing.T) {
 	assert.Equal(t, before, after)
 }
 
+// A turn that ends while a server starts says nothing about the server. The
+// start is bounded by the start timeout alone, so the server comes up and
+// stays up instead of being kept failed until the configuration changes.
+func TestServerStartOutlivesTheCallersCancellation(t *testing.T) {
+	t.Parallel()
+
+	config := &reloadable{}
+	config.set(fixtureServer(t, "fixture"))
+	manager := reloadingManager(t, config)
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	manager.Start(cancelled)
+
+	require.Equal(t, StateReady,
+		statusByName(manager.Status(t.Context()))["fixture"].State)
+
+	manager.Refresh(t.Context())
+
+	assert.Equal(t, StateReady,
+		statusByName(manager.Status(t.Context()))["fixture"].State)
+	assert.Equal(t, "mcp echo: hi",
+		callTestTool(t, manager.Tools(), "mcp__fixture__echo",
+			`{"message":"hi"}`).Content)
+}
+
+// A panic while starting one server is that server's failure. The manager
+// keeps working: listing tools, reporting status and closing all still work,
+// and the other servers start as usual.
+func TestManagerSurvivesAPanicWhileStartingAServer(t *testing.T) {
+	t.Parallel()
+
+	panicking := Server{
+		Name: "panicking", Source: SourceConfig, Transport: TransportStdio,
+		Command: "bash", Args: []string{testServerPath(t)},
+		EnvFrom: map[string]string{"SECRET": testSecretVariable},
+	}
+	manager := New(Options{
+		Servers:         []Server{panicking, fixtureServer(t, "fixture")},
+		BaseEnvironment: os.Environ(),
+		StartTimeout:    testStartTimeout,
+		LookupEnv: func(name string) (string, bool) {
+			if name == testSecretVariable {
+				panic("secret lookup exploded")
+			}
+
+			return "", false
+		},
+	})
+
+	manager.Start(t.Context())
+
+	statuses := statusByName(manager.Status(t.Context()))
+	assert.Equal(t, StateFailed, statuses["panicking"].State)
+	assert.Equal(t, StateReady, statuses["fixture"].State)
+	assert.Contains(t, toolNames(manager.Tools()), "mcp__fixture__echo")
+
+	manager.Refresh(t.Context())
+	assert.NoError(t, manager.Close())
+}
+
 func TestRefreshWithoutReloadKeepsTheConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -179,6 +246,79 @@ func TestRefreshWithoutReloadKeepsTheConfiguration(t *testing.T) {
 	var missing *Manager
 
 	missing.Refresh(t.Context())
+}
+
+// errBracketedCommand holds a bracket after a space, as a command line or a
+// server's error text can.
+var errBracketedCommand = errors.New("start server: command [one two] failed")
+
+const (
+	slowRefreshDelay = 3 * time.Second
+
+	// slowRefreshBound is under two refresh delays, so servers refreshed one
+	// after another cannot finish within it, and over one with room for the
+	// time a loaded machine takes to start a shell.
+	slowRefreshBound = 5500 * time.Millisecond
+)
+
+// slowRefreshServer answers the first tools/list at once, which the start
+// makes, and every later one after slowRefreshDelay, which a refresh makes.
+func slowRefreshServer(t *testing.T, name string) Server {
+	t.Helper()
+
+	script := strings.Replace(testServerScript, "    tools/list)\n",
+		"    tools/list)\n"+
+			"      if [ -e \"$MARK\" ]; then sleep "+
+			strconv.Itoa(int(slowRefreshDelay/time.Second))+"; fi\n"+
+			"      : > \"$MARK\"\n", 1)
+	require.NotEqual(t, testServerScript, script)
+
+	path := filepath.Join(t.TempDir(), testServerFile)
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o600))
+
+	server := fixtureServer(t, name)
+	server.Args = []string{path}
+	server.Env = map[string]string{
+		"MARK": filepath.Join(t.TempDir(), "listed"),
+	}
+
+	return server
+}
+
+// Servers that are slow to list again delay the turn by the slowest one, not
+// by the sum of them.
+func TestRefreshListsTheRunningServersInParallel(t *testing.T) {
+	t.Parallel()
+
+	config := &reloadable{}
+	config.set(slowRefreshServer(t, "first"), slowRefreshServer(t, "second"))
+	manager := reloadingManager(t, config)
+	manager.Start(t.Context())
+	require.Contains(t, toolNames(manager.Tools()), "mcp__first__echo")
+	require.Contains(t, toolNames(manager.Tools()), "mcp__second__echo")
+
+	started := time.Now()
+
+	manager.Refresh(t.Context())
+
+	assert.GreaterOrEqual(t, time.Since(started), slowRefreshDelay,
+		"the refresh really waited on the slow servers")
+	assert.Less(t, time.Since(started), slowRefreshBound)
+	assert.Contains(t, toolNames(manager.Tools()), "mcp__first__echo")
+	assert.Contains(t, toolNames(manager.Tools()), "mcp__second__echo")
+}
+
+func TestStatusErrorKeepsBracketsThatAreNotLocations(t *testing.T) {
+	t.Parallel()
+
+	err := ctxerrors.Wrap(errBracketedCommand, "connect MCP server")
+
+	message := errorMessage(err)
+
+	assert.Equal(t,
+		`connect MCP server: start server: command [one two] failed`,
+		message)
+	assert.NotContains(t, message, ".go:")
 }
 
 func callToolOf(

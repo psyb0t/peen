@@ -1093,6 +1093,12 @@ func (s *resolutionState) discoverSkillsDirectory(
 	}
 
 	for _, entry := range entries {
+		// A plain file, such as a README or an editor backup, is not a skill.
+		// A symlink may point at a skill directory, so discoverSkill decides.
+		if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
+			continue
+		}
+
 		if err := s.discoverOptional(
 			SourceKindSkill,
 			filepath.Join(resolvedDirectory, entry.Name()),

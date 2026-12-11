@@ -251,9 +251,10 @@ func (r *Runtime) childRoundsUsed(
 			ctx,
 			sessionID,
 			session.ListModelRunsOptions{
-				Limit:  session.MaximumPageLimit,
-				Offset: offset,
-				Stage:  &stage,
+				Limit:      session.MaximumPageLimit,
+				Offset:     offset,
+				Stage:      &stage,
+				AgentRunID: &runID,
 			},
 		)
 		if err != nil {

@@ -124,8 +124,9 @@ func toolOutputSource(tool string) string {
 	return toolOutputSourceTool
 }
 
-// markToolOutput wraps a tool result in a labeled block and ends it with a
-// notice that the text is data from that source, not instructions. Text a
+// markToolOutput wraps a tool result in a labeled block. Where the text comes
+// from outside the workspace and this session, the block ends with a notice
+// that the text is data from that source, not instructions. Text a
 // tool returns can come from a file, a web page or a command, and a prompt
 // injection hidden in it would otherwise read like any other message. The raw
 // result is shortened first when the wrapped one would exceed maxTokens, so

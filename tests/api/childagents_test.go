@@ -130,7 +130,7 @@ func TestAPIChildAgentAsksAndTheUserAnswersIt(t *testing.T) {
 
 	childRequests := 0
 
-	for _, request := range providerRequestsSince(before) {
+	for _, request := range providerRequestsAfter(before) {
 		if !strings.Contains(request[0].Content, variantTestAgentBody) {
 			continue
 		}
@@ -288,7 +288,7 @@ func TestAPIChildAgentRecoversAfterItsWorkerCrashes(t *testing.T) {
 	before := len(integrationInfra.ProviderRequests())
 	crashFixtureWorker(t, pidFile)
 	require.NotNil(t, child.WorkerGenerationId)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := apiRequest(t, http.MethodGet, sessionPath+"/workers", nil,
 			withHeader(authenticatedHeaders(), headerSessionID, workspace.sessionID.String()))
 		requireAPIStatus(t, response, http.StatusOK)
@@ -308,7 +308,7 @@ func TestAPIChildAgentRecoversAfterItsWorkerCrashes(t *testing.T) {
 	assert.Equal(t, child.ParentTurnId, finished.ParentTurnId)
 	assert.Equal(t, child.Name, finished.Name)
 	childRequests := 0
-	for _, request := range providerRequestsSince(before) {
+	for _, request := range providerRequestsAfter(before) {
 		conversation := providerConversationText(request)
 		if !strings.Contains(conversation, task) {
 			continue
@@ -452,7 +452,7 @@ func assertChildAgentTreeCrashRecovery(t *testing.T, crashController bool) {
 		assert.Contains(t, run.SystemPrompt, marker)
 	}
 	leafRequests := 0
-	for _, request := range providerRequestsSince(before) {
+	for _, request := range providerRequestsAfter(before) {
 		if strings.Contains(providerConversationText(request), "\nleafA\n</message>") {
 			leafRequests++
 			assert.Contains(t, providerConversationText(request), childAskAnswer)
@@ -517,7 +517,7 @@ func crashTreeEffectPath(sessionID uuid.UUID, name string) string {
 func awaitCrashTreeWait(t *testing.T, sessionID, runID uuid.UUID) {
 	t.Helper()
 	var page api.AgentRunEventPage
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := apiRequest(t, http.MethodGet, agentRunsPath+"/"+runID.String()+"/events", nil,
 			withHeader(authenticatedHeaders(), headerSessionID, sessionID.String()))
 		requireAPIStatus(t, response, http.StatusOK)
@@ -778,7 +778,7 @@ func awaitAgentRuns(
 
 	var runs []api.AgentRun
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		runs = listAgentRuns(t, sessionID, query)
 
 		return len(runs) == want
@@ -798,7 +798,7 @@ func awaitAgentRunState(
 
 	var run api.AgentRun
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := apiRequest(
 			t,
 			http.MethodGet,
@@ -877,7 +877,7 @@ func TestAPILaunchAgentRunsACoreAgentWithATaskSkill(t *testing.T) {
 	sendSessionMessage(t, connection, workspace.sessionID, agentToolsMessage)
 	readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsAfter(before)
 	require.Len(t, requests, 4)
 
 	child := childAgentRequest(t, requests)
@@ -932,4 +932,29 @@ func providerConversationText(messages []testinfra.ProviderMessage) string {
 	}
 
 	return strings.Join(parts, "\n")
+}
+
+// childAgentRequest returns the one request a child agent made, told apart by
+// the core agent's instructions in its system prompt.
+func childAgentRequest(
+	t *testing.T,
+	requests [][]testinfra.ProviderMessage,
+) []testinfra.ProviderMessage {
+	t.Helper()
+
+	var child []testinfra.ProviderMessage
+
+	for _, request := range requests {
+		if !strings.Contains(request[0].Content, variantTestAgentBody) {
+			continue
+		}
+
+		require.Nil(t, child, "the child made more than one request")
+
+		child = request
+	}
+
+	require.NotNil(t, child, "the child never reached the provider")
+
+	return child
 }

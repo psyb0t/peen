@@ -7,6 +7,7 @@ import (
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/peen/internal/pkg/config"
 	"github.com/psyb0t/peen/internal/pkg/worker"
 )
 
@@ -284,32 +285,15 @@ func validateRuntimeEnvironment(environment map[string]string) error {
 	return nil
 }
 
+// workerEnvironmentReserved is the controller-only list from config, plus the
+// account variables the container's entrypoint sets for the host user.
 func workerEnvironmentReserved(key string) bool {
-	if strings.HasPrefix(key, "PEEN_WORKER_") {
+	if config.WorkerEnvironmentReserved(key) {
 		return true
 	}
 
 	switch key {
-	case configEnvKey,
-		"PEEN_STATE_DIR",
-		"PEEN_API_TOKEN",
-		"PEEN_DOCKER_SOCKET",
-		"PEEN_WORKER_IMAGE",
-		"PEEN_DOCKER_PROFILES",
-		"PEEN_DEFAULT_AGENT_SPACE",
-		"PEEN_WORKSPACE_ROOT",
-		"PEEN_MAX_FILE_API_BYTES",
-		"PEEN_HTTP_LISTEN_ADDRESS",
-		"PEEN_METRICS_LISTEN_ADDRESS",
-		"PEEN_METRICS_RETENTION",
-		"PEEN_HOST_USERNAME",
-		"PEEN_HOST_HOME",
-		"PEEN_LOG_DIRECTORY",
-		"PEEN_LOG_RETENTION",
-		dockerHostEnvKey,
-		"HOME",
-		"USER",
-		"LOGNAME":
+	case configEnvKey, dockerHostEnvKey, "HOME", "USER", "LOGNAME":
 		return true
 	}
 

@@ -138,12 +138,12 @@ func (s *resolutionState) optionalCanonicalPath(
 			return "", false, nil
 		}
 
-		return "", false, ctxerrors.Wrap(err, "inspect virtual path")
+		return "", false, wrapPathError(err, "inspect virtual path")
 	}
 
 	resolved, err := s.reader.RealPath(name)
 	if err != nil {
-		return "", false, ctxerrors.Wrap(err, "resolve virtual path")
+		return "", false, wrapPathError(err, "resolve virtual path")
 	}
 
 	return resolved, true, nil
@@ -161,7 +161,7 @@ func (s *resolutionState) optionalDirectory(name string) (string, bool, error) {
 
 	info, err := s.reader.Stat(resolved)
 	if err != nil {
-		return "", false, ctxerrors.Wrap(err, "stat harness directory")
+		return "", false, wrapPathError(err, "stat harness directory")
 	}
 
 	if !info.IsDir() {
@@ -181,7 +181,7 @@ func (s *resolutionState) sortedDirectoryEntries(
 
 	entries, err := s.reader.ReadDir(name)
 	if err != nil {
-		return nil, ctxerrors.Wrap(err, "read virtual entries")
+		return nil, wrapPathError(err, "read virtual entries")
 	}
 
 	if len(entries) > maximum {
@@ -203,19 +203,28 @@ func (s *resolutionState) readRegularFileLimited(
 		return readRegularFileLimited(name, maximum)
 	}
 
+	// Reader errors are classified the way wrapPathError classifies the
+	// host's, so an optional file that cannot be used is a warning in a
+	// virtual workspace too. Only a file over its bound is a resource limit.
 	file, err := s.reader.Open(name)
 	if err != nil {
-		return nil, ctxerrors.Wrap(err, "open virtual harness file")
+		return nil, wrapPathError(err, "open virtual harness file")
 	}
 
 	info, err := file.Stat()
 	if err != nil {
-		return nil, errors.Join(err, file.Close())
+		return nil, errors.Join(wrapPathError(err, "stat virtual harness file"),
+			file.Close())
 	}
 
-	if !info.Mode().IsRegular() || info.Size() > maximum {
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(ctxerrors.Wrap(ErrUnreadableLayer,
+			"regular harness file required"), file.Close())
+	}
+
+	if info.Size() > maximum {
 		return nil, errors.Join(ctxerrors.Wrap(ErrResourceLimit,
-			"bounded regular harness file required"), file.Close())
+			"bounded harness file required"), file.Close())
 	}
 
 	data, exceeded, readErr := readLimited(file, maximum)

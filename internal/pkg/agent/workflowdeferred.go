@@ -53,8 +53,14 @@ func (n *nativeWorkflowRunner) scheduleDeferredRoot(
 				continue
 			}
 
+			// Input that cannot be prepared stays deferred and visible. It
+			// must not block the input after it or the worker's start.
 			if err != nil {
-				return false, ctxerrors.Wrap(err, "submit deferred input")
+				ctxscope.GetLogger(ctx).Warn("deferred input retained",
+					"inbox_id", message.ID,
+					"reason", "deferred_submission_failed", "err", err)
+
+				continue
 			}
 
 			return true, nil
@@ -92,7 +98,10 @@ func (n *nativeWorkflowRunner) submitDeferredRoot(
 		return nil
 	}
 
-	prepared, err := runtime.prepareTurn(ctx, admission.input)
+	// The saved deadline was cleared when the input was deferred, so the new
+	// turn gets a fresh one from the configured turn timeout.
+	prepared, err := runtime.prepareTurn(ctx,
+		runtime.withTurnDeadline(admission.input))
 	if err != nil {
 		return ctxerrors.Wrap(err, "prepare deferred submission")
 	}

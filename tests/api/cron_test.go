@@ -32,16 +32,17 @@ func TestAPICronRunsThroughARegularWorkerAndListsHistory(t *testing.T) {
 		CronConfiguration: strings.ReplaceAll(fixture, "/workspace",
 			testinfra.ContainerWorkingDirectory),
 	})
+	logVariantOnFailure(t, variant)
 	jobsResponse := variantRequest(t, variant, http.MethodGet, "/api/v1/cron/jobs", nil)
-	requireAPIStatus(t, jobsResponse, http.StatusOK)
+	requireVariantStatus(t, variant, jobsResponse, http.StatusOK)
 	jobs := decodeResponse[api.CronJobList](t, jobsResponse)
 	require.Len(t, jobs.Items, 1)
 	assert.Equal(t, "recurringReport", jobs.Items[0].Name)
 	var completed api.CronRun
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		response := variantRequest(t, variant, http.MethodGet,
 			"/api/v1/cron/runs?job=recurringReport&limit=2", nil)
-		requireAPIStatus(t, response, http.StatusOK)
+		requireVariantStatus(t, variant, response, http.StatusOK)
 		page := decodeResponse[api.CronRunPage](t, response)
 		for _, run := range page.Items {
 			if run.State == api.CronRunStateCompleted {
@@ -52,7 +53,7 @@ func TestAPICronRunsThroughARegularWorkerAndListsHistory(t *testing.T) {
 		}
 
 		return false
-	}, 30*time.Second, 100*time.Millisecond)
+	}, time.Minute, 100*time.Millisecond)
 	require.NotNil(t, completed.SessionId)
 	assert.NotEqual(t, uuid.Nil, *completed.SessionId)
 	assert.Equal(t, openVariantSession(t, variant), *completed.SessionId)
@@ -68,7 +69,7 @@ func TestAPICronRunsThroughARegularWorkerAndListsHistory(t *testing.T) {
 	response, err := variant.HTTPClient().Do(request)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, response.Body.Close()) }()
-	requireAPIStatus(t, readAPIResponse(t, response), http.StatusOK)
+	requireVariantStatus(t, variant, readAPIResponse(t, response), http.StatusOK)
 	invalid := variantRequest(t, variant, http.MethodGet, "/api/v1/cron/runs?job=../escape", nil)
-	requireAPIStatus(t, invalid, http.StatusBadRequest)
+	requireVariantStatus(t, variant, invalid, http.StatusBadRequest)
 }

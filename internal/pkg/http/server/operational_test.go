@@ -52,8 +52,9 @@ func TestOperationalProbesAnswerWithoutCredentials(t *testing.T) {
 	}
 }
 
-// The probes are not in the OpenAPI document, so the spec validator would
-// reject them if they were not skipped.
+// The probes are not in the OpenAPI document. They bypass the spec validator
+// because they sit in their own route group, outside the API group that
+// validates.
 func TestOperationalProbesBypassTheSpecValidator(t *testing.T) {
 	instance, err := newTestServer(Dependencies{
 		Runtime: &testRuntime{sessionID: uuid.New()},
@@ -72,8 +73,8 @@ func TestOperationalProbesBypassTheSpecValidator(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code)
 }
 
-// The agent API keeps its bearer check. Skipping is scoped to the probes and
-// must not leak onto anything under /v1.
+// The agent API keeps its bearer check. The probes have their own route
+// group, so leaving authentication off them does not reach the API.
 func TestSkipOperationalDoesNotWidenTheAgentAPI(t *testing.T) {
 	sessionID := uuid.New()
 
@@ -96,29 +97,4 @@ func TestSkipOperationalDoesNotWidenTheAgentAPI(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 	assertUnauthorizedEnvelope(t, recorder)
-}
-
-func TestIsOperationalPath(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name string
-		path string
-		want bool
-	}{
-		{name: "liveness", path: healthzPath, want: true},
-		{name: "readiness", path: readyPath, want: true},
-		{name: "trailing slash", path: readyPath + "/", want: true},
-		{name: "agent api", path: apiBaseURL + "/messages"},
-		{name: "a prefix match is not enough", path: healthzPath + "x"},
-		{name: "empty", path: ""},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tc.want, isOperationalPath(tc.path))
-		})
-	}
 }

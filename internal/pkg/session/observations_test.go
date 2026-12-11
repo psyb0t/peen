@@ -111,6 +111,59 @@ func TestTurnLifecycleIsObservedFromItsDurableWrites(t *testing.T) {
 	}
 }
 
+// A turn ended from outside its own finish, by Stop, its deadline or a
+// failure the runtime reports, still counts as a finished turn, once.
+func TestTurnEndedFromOutsideIsObservedOnce(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		end     TurnEnd
+		outcome string
+	}{
+		{"cancelled", CancelledTurnEnd(), metrics.OutcomeCancelled},
+		// A deadline ends the turn as cancelled, the state it records.
+		{"timed out", TimeoutTurnEnd(), metrics.OutcomeCancelled},
+		{"failed", FailedTurnEnd("worker lost"), metrics.OutcomeError},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			store, observed := openObservedStore(t)
+			sessionRow := newTestSession(ctx, t, store)
+			generationID := uuid.New().String()
+
+			lease, err := store.AcquireTurn(ctx, sessionRow.ID, StartTurnInput{
+				RequestID:          uuid.New(),
+				Workspace:          testWorkspace,
+				WorkerGenerationID: generationID,
+			})
+			require.NoError(t, err)
+			store.ReleaseTurn(lease)
+
+			ended, err := store.EndRunningTurn(ctx, sessionRow.ID,
+				lease.TurnID, tc.end)
+			require.NoError(t, err)
+			require.True(t, ended)
+
+			again, err := store.EndRunningTurn(ctx, sessionRow.ID,
+				lease.TurnID, tc.end)
+			require.NoError(t, err)
+			assert.False(t, again)
+
+			finished := observed.ofKind(metrics.KindTurn)
+			require.Len(t, finished, 1)
+			assert.Equal(t, tc.outcome, finished[0].Outcome)
+			assert.Equal(t, lease.TurnID.String(), finished[0].TurnID)
+			assert.Equal(t, generationID, finished[0].WorkerGenerationID)
+			assert.GreaterOrEqual(t, finished[0].DurationMS, int64(0))
+		})
+	}
+}
+
 func TestRolledBackWriteIsNeverObserved(t *testing.T) {
 	t.Parallel()
 

@@ -54,6 +54,20 @@ type fakeDaemon struct {
 	startErr   error
 	inspectErr error
 
+	// stopErr and removeErr fail those calls, which drives a stop that must
+	// be retried.
+	stopErr   error
+	removeErr error
+
+	// exitCode is the exit code the daemon reports for the stopped
+	// container, and exitInspectErr fails the inspect that reads it.
+	exitCode       int
+	exitInspectErr error
+
+	// gone makes the created container unknown to the daemon, as one an
+	// operator removed by hand is.
+	gone bool
+
 	// calls is the order of lifecycle calls, shared with fakeProxy, so a test
 	// can prove the proxy lives exactly as long as the container.
 	calls []string
@@ -196,7 +210,15 @@ func (d *fakeDaemon) StartContainer(_ context.Context, id string) error {
 	return nil
 }
 
-func (d *fakeDaemon) StopContainer(_ context.Context, id string) error {
+func (d *fakeDaemon) StopContainer(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if d.stopErr != nil {
+		return d.stopErr
+	}
+
 	d.stopped = append(d.stopped, id)
 	d.running = false
 
@@ -204,6 +226,10 @@ func (d *fakeDaemon) StopContainer(_ context.Context, id string) error {
 }
 
 func (d *fakeDaemon) RemoveContainer(_ context.Context, id string) error {
+	if d.removeErr != nil {
+		return d.removeErr
+	}
+
 	d.calls = append(d.calls, callRemove)
 	d.removed = append(d.removed, id)
 
@@ -224,7 +250,7 @@ func (d *fakeDaemon) InspectContainer(
 
 	// Only the container this fake created exists. A launch looks its name up
 	// first, and a name nobody holds is not found.
-	if id != testContainerID {
+	if id != testContainerID || d.gone {
 		return docker.ContainerState{}, commerr.ErrNotFound
 	}
 
@@ -232,10 +258,15 @@ func (d *fakeDaemon) InspectContainer(
 		return docker.ContainerState{}, d.inspectErr
 	}
 
+	if d.exitInspectErr != nil && len(d.stopped) > 0 {
+		return docker.ContainerState{}, d.exitInspectErr
+	}
+
 	return docker.ContainerState{
-		ID:      id,
-		Running: d.running,
-		ImageID: testLocalImageID,
-		Labels:  d.labels,
+		ID:       id,
+		ExitCode: d.exitCode,
+		Running:  d.running,
+		ImageID:  testLocalImageID,
+		Labels:   d.labels,
 	}, nil
 }

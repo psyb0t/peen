@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
 	"github.com/psyb0t/ctxscope"
+	"golang.org/x/net/html/charset"
 )
 
 const (
@@ -23,6 +25,8 @@ const (
 	// webFetchSniffBytes is how much of a body net/http's sniffer reads to
 	// guess a missing content type.
 	webFetchSniffBytes = 512
+
+	utf8CharsetName = "utf-8"
 
 	schemeHTTP  = "http"
 	schemeHTTPS = "https"
@@ -171,8 +175,7 @@ func webFetchOutput(
 		Truncated:   truncated,
 	}
 
-	whole := trimPartialRune(body, webFetchBodyTotal(body, truncated))
-	text := strings.ToValidUTF8(string(whole), string(utf8.RuneError))
+	text := webFetchText(body, truncated, contentType, mediaType)
 
 	switch {
 	case isHTMLMediaType(mediaType):
@@ -186,6 +189,67 @@ func webFetchOutput(
 	}
 
 	return output, nil
+}
+
+// webFetchText returns the body as UTF-8 text. A body in another character
+// set, named by the Content-Type header or, for an HTML page, by its meta
+// tag, is decoded first. Bytes that still are not valid UTF-8 become U+FFFD.
+func webFetchText(
+	body []byte,
+	truncated bool,
+	contentType, mediaType string,
+) string {
+	if decoded, isDecoded := decodeBodyCharset(
+		body,
+		contentType,
+		isHTMLMediaType(mediaType),
+	); isDecoded {
+		return strings.ToValidUTF8(decoded, string(utf8.RuneError))
+	}
+
+	whole := trimPartialRune(body, webFetchBodyTotal(body, truncated))
+
+	return strings.ToValidUTF8(string(whole), string(utf8.RuneError))
+}
+
+// decodeBodyCharset decodes a body whose character set is not UTF-8. For an
+// HTML page the set comes from the header, a byte order mark, or a meta tag,
+// and an undeclared page that is not valid UTF-8 reads as windows-1252, as a
+// browser reads it. For any other text it comes from the header alone. It
+// reports false when the body is UTF-8 already or the set is unknown.
+func decodeBodyCharset(
+	body []byte,
+	contentType string,
+	isHTML bool,
+) (string, bool) {
+	var name string
+
+	if isHTML {
+		_, name, _ = charset.DetermineEncoding(body, contentType)
+	} else {
+		_, params, err := mime.ParseMediaType(contentType)
+		if err != nil || params["charset"] == "" {
+			return "", false
+		}
+
+		_, name = charset.Lookup(params["charset"])
+	}
+
+	if name == "" || name == utf8CharsetName {
+		return "", false
+	}
+
+	reader, err := charset.NewReaderLabel(name, bytes.NewReader(body))
+	if err != nil {
+		return "", false
+	}
+
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		return "", false
+	}
+
+	return string(decoded), true
 }
 
 // webFetchBodyTotal is the length trimPartialRune compares against: a body

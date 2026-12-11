@@ -71,7 +71,7 @@ func TestAPIQueuedSkillReachesTheModelAfterTheToolResult(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(hold.Release)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(skillsTestRunningMessage)
 
 	sendSessionMessage(
 		t,
@@ -94,7 +94,7 @@ func TestAPIQueuedSkillReachesTheModelAfterTheToolResult(t *testing.T) {
 
 	frames := readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(skillsTestRunningMessage, before)
 	require.Len(t, requests, 2)
 
 	second := nonSystemMessages(t, requests[1])
@@ -164,7 +164,7 @@ func TestAPITurnStartSkillIsAMessageAndNotSystemPrompt(t *testing.T) {
 	workspace := openFreshWorkspace(t, skillsTestWorkspacePrefix, nil)
 	connection := openSessionConnection(t, workspace.sessionID)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(skillsTestTurnStartText)
 
 	sendSessionMessage(
 		t,
@@ -174,7 +174,7 @@ func TestAPITurnStartSkillIsAMessageAndNotSystemPrompt(t *testing.T) {
 	)
 	frames := readFramesUntilTurnCompleted(t, connection)
 
-	requests := providerRequestsSince(before)
+	requests := providerRequestsSince(skillsTestTurnStartText, before)
 	require.Len(t, requests, 1)
 
 	messages := nonSystemMessages(t, requests[0])
@@ -187,7 +187,7 @@ func TestAPITurnStartSkillIsAMessageAndNotSystemPrompt(t *testing.T) {
 	assert.Contains(t, skillText, skillsTestPlanningMessagePrefix)
 	assert.Contains(t, skillText, skillsTestPlanningHeading)
 
-	prompt := integrationInfra.LastSystemPrompt()
+	prompt := integrationInfra.SystemPromptFor(skillsTestTurnStartText)
 	assert.Contains(t, prompt, skillsTestPlanningName, "the catalogue lists it")
 	assert.NotContains(t, prompt, skillsTestPlanningMessagePrefix)
 	assert.NotContains(t, prompt, skillsTestPlanningHeading)
@@ -212,7 +212,7 @@ func TestAPIQueuedUnknownSkillIsRefusedAndStoresNothing(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(hold.Release)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(skillsTestRunningMessage)
 
 	sendSessionMessage(
 		t,
@@ -251,7 +251,7 @@ func TestAPIQueuedUnknownSkillIsRefusedAndStoresNothing(t *testing.T) {
 	require.NoError(t, json.Unmarshal(broadcast[0].Data, &seen))
 	assert.Equal(t, failure, seen)
 
-	for _, request := range providerRequestsSince(before) {
+	for _, request := range providerRequestsSince(skillsTestRunningMessage, before) {
 		for _, message := range request {
 			assert.NotContains(t, message.Content, skillsTestUnknownQueued)
 		}
@@ -269,7 +269,7 @@ func TestAPITurnStartUnknownSkillStoresNothing(t *testing.T) {
 	workspace := openFreshWorkspace(t, skillsTestWorkspacePrefix, nil)
 	connection := openSessionConnection(t, workspace.sessionID)
 
-	before := len(integrationInfra.ProviderRequests())
+	before := providerRequestCount(skillsTestUnknownTurnStart)
 
 	sendSessionMessage(
 		t,
@@ -287,7 +287,7 @@ func TestAPITurnStartUnknownSkillStoresNothing(t *testing.T) {
 	assert.Equal(t, skillsTestUnknownText, failure.Message)
 
 	assert.Empty(t, storedMessages(t, workspace.sessionID))
-	assert.Len(t, integrationInfra.ProviderRequests(), before)
+	assert.Equal(t, before, providerRequestCount(skillsTestUnknownTurnStart))
 	assert.Equal(t, int64(0), getSession(t, workspace.sessionID).MessageCount)
 }
 

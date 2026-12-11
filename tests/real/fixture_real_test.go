@@ -101,7 +101,7 @@ func newRealHarnessFixture(t *testing.T) realHarnessFixture {
 		filepath.Join(service, ".agents", "agents", realHarnessReviewer+".md"),
 		realHarnessAgentDocument(
 			realHarnessReviewer,
-			"Read-only reviewer for the live coding fixture.",
+			realHarnessReviewerDescription,
 			"readFile,listFiles,searchText",
 			realHarnessReviewerMarker,
 		),
@@ -114,7 +114,7 @@ func newRealHarnessFixture(t *testing.T) realHarnessFixture {
 	writeRealHarnessFile(
 		t,
 		filepath.Join(service, ".agents", "skills", realHarnessSkill, "SKILL.md"),
-		"---\nname: fixture-service\ndescription: Safely complete the live coding fixture.\n---\n"+
+		"---\nname: fixture-service\ndescription: "+realHarnessSkillDescription+"\n---\n"+
 			realHarnessSkillBodyMarker+"\nUse applyPatch for mutations. Read every target before patching it. Run the fixture test after the patch.\n",
 	)
 

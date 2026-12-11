@@ -144,11 +144,6 @@ func (r *runner) parallel(ctx context.Context, steps []step) {
 func (r *runner) repeat(ctx context.Context, current step) {
 	for iteration := 1; iteration <= current.Count; iteration++ {
 		for _, inner := range expandIteration(current.Steps, iteration) {
-			if inner.Kill != nil && inner.Kill.EveryNth > 0 &&
-				iteration%inner.Kill.EveryNth != 0 {
-				inner.Kill = nil
-			}
-
 			r.runStep(ctx, inner)
 		}
 	}

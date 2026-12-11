@@ -1,13 +1,22 @@
 package config
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const testWorkerProviderKey = "PEEN_TEST_WORKER_PROVIDER_KEY"
+const (
+	testWorkerProviderKey             = "PEEN_TEST_WORKER_PROVIDER_KEY"
+	envCompactionTargetPercentForTest = "PEEN_COMPACTION_TARGET_PERCENT"
+
+	// retiredFieldPrefixForTest marks a setting Config reads only to refuse
+	// it with a pointer to its replacement.
+	retiredFieldPrefixForTest = "Retired"
+)
 
 func TestWorkerEnvironmentCarriesRuntimeAndProviderConfiguration(t *testing.T) {
 	t.Setenv("PEEN_DEFAULT_MODEL", testQualifiedModel)
@@ -255,5 +264,61 @@ func TestConfigValidateDockerHostIdentity(t *testing.T) {
 
 			require.NoError(t, err)
 		})
+	}
+}
+
+// The compaction target is read by the worker, which runs compaction, so both
+// worker kinds must receive it. Zero turns the target off and must cross too.
+func TestWorkerEnvironmentCarriesTheCompactionTarget(t *testing.T) {
+	const key = envCompactionTargetPercentForTest
+
+	for _, value := range []string{"0", "75"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(key, value)
+
+			environment, err := testConfig(t).WorkerEnvironment()
+			require.NoError(t, err)
+			assert.Equal(t, value, environment[key])
+
+			entry := key + "=" + value
+			kept := ControlWorkerEnvironment([]string{entry}, nil)
+			assert.Contains(t, kept, entry)
+		})
+	}
+}
+
+// Every setting is either passed to workers or kept by the controller. A key
+// in neither list is dropped from both worker kinds, so a worker silently runs
+// with the default whatever the operator set.
+func TestEverySettingIsForwardedToWorkersOrReserved(t *testing.T) {
+	t.Parallel()
+
+	configType := reflect.TypeFor[Config]()
+
+	for field := range configType.Fields() {
+		if strings.HasPrefix(field.Name, retiredFieldPrefixForTest) {
+			continue
+		}
+
+		key, _, _ := strings.Cut(field.Tag.Get("env"), ",")
+		if key == "" {
+			continue
+		}
+
+		forwarded := workerRuntimeEnvironmentKey(key)
+		reserved := workerEnvironmentReserved(key)
+
+		assert.True(
+			t,
+			forwarded || reserved,
+			"%s is neither forwarded to workers nor reserved",
+			key,
+		)
+		assert.False(
+			t,
+			forwarded && reserved,
+			"%s is both forwarded to workers and reserved",
+			key,
+		)
 	}
 }

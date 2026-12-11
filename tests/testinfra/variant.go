@@ -113,12 +113,7 @@ func variantEnvironment(
 	provider *openAIModelsMock,
 	options VariantOptions,
 ) (map[string]string, string, string, error) {
-	listenAddress, err := reserveLoopbackAddress(ctx)
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	metricsAddress, err := reserveLoopbackAddress(ctx)
+	listenAddress, metricsAddress, err := reserveLoopbackAddressPair(ctx)
 	if err != nil {
 		return nil, "", "", err
 	}

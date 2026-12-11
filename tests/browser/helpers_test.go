@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func prepareBrowserTest(t *testing.T) {
 
 	browserAction(t.Context(), t, browserActionConsoleLog, nil)
 	browserAction(t.Context(), t, browserActionNetworkLog, nil)
+	markBrowserLogs(t.Context(), t)
 	t.Cleanup(func() {
 		reportBrowserFailureState(t)
 	})
@@ -85,6 +87,29 @@ func waitForBrowserText(ctx context.Context, t *testing.T, text string) {
 		browserTextKey:    text,
 		browserTimeoutKey: browserRequestTimeout.Seconds(),
 	})
+}
+
+// awaitBrowserTextCount waits until text appears at least want times on the
+// page.
+func awaitBrowserTextCount(
+	ctx context.Context,
+	t *testing.T,
+	text string,
+	want int,
+) {
+	t.Helper()
+
+	deadline := time.Now().Add(browserRequestTimeout)
+	for time.Now().Before(deadline) {
+		if strings.Count(browserText(ctx, t), text) >= want {
+			return
+		}
+
+		time.Sleep(browserPollInterval)
+	}
+
+	require.Failf(t, "page text did not reach the expected count",
+		"%q did not appear %d times", text, want)
 }
 
 func waitForBrowserElement(ctx context.Context, t *testing.T, selector string) {

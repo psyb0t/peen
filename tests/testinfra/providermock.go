@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -61,6 +62,8 @@ type openAIModelsMock struct {
 	nextHold        *completionHold
 	requestsMu      sync.Mutex
 	requests        [][]ProviderMessage
+	requestPrompts  []string
+	requestEfforts  []string
 	scriptMu        sync.RWMutex
 	script          *ScriptedToolTurn
 	// promptMu guards both values recorded from the latest completion request.
@@ -151,6 +154,33 @@ type completionHold struct {
 	cancelled   chan struct{}
 	release     chan struct{}
 	releaseOnce sync.Once
+
+	// userMessage limits the hold to a request whose user messages contain
+	// it. Empty matches any request.
+	userMessage string
+}
+
+func (h *completionHold) matches(request providerCompletionRequest) bool {
+	if h.userMessage == "" {
+		return true
+	}
+
+	for _, message := range request.Messages {
+		if message.Role != providerRoleUser {
+			continue
+		}
+
+		var content string
+		if err := json.Unmarshal(message.Content, &content); err != nil {
+			continue
+		}
+
+		if strings.Contains(content, h.userMessage) {
+			return true
+		}
+	}
+
+	return false
 }
 
 type providerCompletionRequest struct {
@@ -302,7 +332,7 @@ func (m *openAIModelsMock) handleCompletion(
 	m.recordReasoningEffort(completionRequest.ReasoningEffort)
 	m.recordRequest(completionRequest)
 
-	if !m.awaitCompletionRelease(request.Context()) {
+	if !m.awaitCompletionRelease(request.Context(), completionRequest) {
 		return
 	}
 
@@ -458,8 +488,11 @@ func decodeCompletionRequest(
 	return completionRequest, nil
 }
 
-func (m *openAIModelsMock) awaitCompletionRelease(ctx context.Context) bool {
-	hold := m.takeNextCompletionHold()
+func (m *openAIModelsMock) awaitCompletionRelease(
+	ctx context.Context,
+	request providerCompletionRequest,
+) bool {
+	hold := m.takeNextCompletionHold(request)
 	if hold == nil {
 		return true
 	}
@@ -496,6 +529,15 @@ func (m *openAIModelsMock) writeCompletion(writer http.ResponseWriter) {
 }
 
 func (m *openAIModelsMock) HoldNextCompletion() (*CompletionHold, error) {
+	return m.HoldNextCompletionMatching("")
+}
+
+// HoldNextCompletionMatching holds the next completion request whose user
+// messages contain userMessage. Requests from other conversations, such as a
+// scheduled turn, pass through. Release withdraws a hold no request took.
+func (m *openAIModelsMock) HoldNextCompletionMatching(
+	userMessage string,
+) (*CompletionHold, error) {
 	m.holdMu.Lock()
 	defer m.holdMu.Unlock()
 
@@ -504,9 +546,10 @@ func (m *openAIModelsMock) HoldNextCompletion() (*CompletionHold, error) {
 	}
 
 	hold := &completionHold{
-		observed:  make(chan struct{}),
-		cancelled: make(chan struct{}),
-		release:   make(chan struct{}),
+		observed:    make(chan struct{}),
+		cancelled:   make(chan struct{}),
+		release:     make(chan struct{}),
+		userMessage: userMessage,
 	}
 	m.nextHold = hold
 
@@ -514,6 +557,7 @@ func (m *openAIModelsMock) HoldNextCompletion() (*CompletionHold, error) {
 		Observed:  hold.observed,
 		Cancelled: hold.cancelled,
 		release: func() {
+			m.withdrawCompletionHold(hold)
 			hold.releaseOnce.Do(func() {
 				close(hold.release)
 			})
@@ -521,11 +565,26 @@ func (m *openAIModelsMock) HoldNextCompletion() (*CompletionHold, error) {
 	}, nil
 }
 
-func (m *openAIModelsMock) takeNextCompletionHold() *completionHold {
+func (m *openAIModelsMock) withdrawCompletionHold(hold *completionHold) {
+	m.holdMu.Lock()
+	defer m.holdMu.Unlock()
+
+	if m.nextHold == hold {
+		m.nextHold = nil
+	}
+}
+
+func (m *openAIModelsMock) takeNextCompletionHold(
+	request providerCompletionRequest,
+) *completionHold {
 	m.holdMu.Lock()
 	defer m.holdMu.Unlock()
 
 	hold := m.nextHold
+	if hold == nil || !hold.matches(request) {
+		return nil
+	}
+
 	m.nextHold = nil
 
 	return hold

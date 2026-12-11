@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
@@ -72,16 +73,79 @@ func (c *Core) validate() error {
 // readiness gate makes the Core present before control-api runs. Await still
 // blocks rather than trusting that order, so a misconfigured graph surfaces as
 // a timeout instead of a nil dereference.
+// DependentDrainTimeout bounds how long shutdown waits for the services that
+// use the Core, such as control-api finishing its in-flight requests, before
+// the workers stop and SQLite closes. The controller's shutdown deadline is
+// sized from it.
+const DependentDrainTimeout = 5 * time.Second
+
 type Handoff struct {
 	mutex     sync.Mutex
 	core      *Core
 	published chan struct{}
+
+	// users counts the services that hold the Core through Acquire, and
+	// idle is closed while the count is zero. control-core drains them
+	// before it closes SQLite.
+	users int
+	idle  chan struct{}
 }
 
 // NewHandoff builds an empty handoff. Tests use one of these instead of the
 // process-wide handoff so scenarios stay independent.
 func NewHandoff() *Handoff {
-	return &Handoff{published: make(chan struct{})}
+	idle := make(chan struct{})
+	close(idle)
+
+	return &Handoff{published: make(chan struct{}), idle: idle}
+}
+
+// Acquire returns the published Core like Await and counts the caller as a
+// user until it calls release. Every service that uses the Core after its
+// own context ends, such as control-api draining requests, holds it this way,
+// so control-core does not close SQLite underneath it. release is safe to
+// call more than once, and also after a failed Acquire, which holds nothing.
+func (h *Handoff) Acquire(ctx context.Context) (*Core, func(), error) {
+	core, err := h.Await(ctx)
+	if err != nil {
+		return nil, func() {}, err
+	}
+
+	h.mutex.Lock()
+	if h.users == 0 {
+		h.idle = make(chan struct{})
+	}
+
+	h.users++
+	h.mutex.Unlock()
+
+	var once sync.Once
+
+	return core, func() { once.Do(h.release) }, nil
+}
+
+func (h *Handoff) release() {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	h.users--
+	if h.users == 0 {
+		close(h.idle)
+	}
+}
+
+// Drain waits until no service holds the Core, or until ctx ends.
+func (h *Handoff) Drain(ctx context.Context) error {
+	h.mutex.Lock()
+	idle := h.idle
+	h.mutex.Unlock()
+
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctxerrors.Wrap(ctx.Err(), "wait for control core users")
+	}
 }
 
 // sharedHandoff is the one handoff the registered services use. It is package

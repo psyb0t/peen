@@ -246,8 +246,11 @@ func (r *Runtime) listMCPServerResources(
 	input listMCPResourcesInput,
 ) (mcpResourceListing, error) {
 	listing := mcpResourceListing{Server: server}
-	listsResources := input.TemplatesCursor == ""
-	listsTemplates := input.Cursor == ""
+	// A cursor continues its own list. With one set, only that list is read,
+	// and with both set, both are. With none, both start from the top.
+	noCursor := input.Cursor == "" && input.TemplatesCursor == ""
+	listsResources := noCursor || input.Cursor != ""
+	listsTemplates := noCursor || input.TemplatesCursor != ""
 
 	if listsResources {
 		page, err := r.mcp.ListResources(ctx, server, input.Cursor)

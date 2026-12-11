@@ -44,7 +44,8 @@ func TestFreshCompletionPreservesEarlierAndCurrentImages(t *testing.T) {
 		request control.ConversationRequest,
 	) (*control.ConversationResult, error) {
 		require.NotNil(t, request.CreatedMessage)
-		created := *request.CreatedMessage
+		created, err := request.CreatedMessage()
+		require.NoError(t, err)
 		require.Len(t, created.Images, 2)
 		assert.Equal(t, first, created.Images[0].Data)
 		assert.Equal(t, last, created.Images[1].Data)

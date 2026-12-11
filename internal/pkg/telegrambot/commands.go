@@ -14,6 +14,20 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/telegram"
 )
 
+// splitCommand returns the first token of a message and the rest of it. A
+// command that Telegram addressed to a bot in a group, "/cancel@botname", is
+// returned without the "@botname", so it matches like the same command typed
+// in a private chat. Text that is not a command keeps any "@" it holds.
+func splitCommand(text string) (string, string) {
+	token, argument, _ := strings.Cut(strings.TrimSpace(text), " ")
+
+	if strings.HasPrefix(token, "/") {
+		token, _, _ = strings.Cut(token, "@")
+	}
+
+	return token, strings.TrimSpace(argument)
+}
+
 func (e *Engine) command(
 	ctx context.Context, message telegram.Message, chat *models.TelegramChat,
 	command, argument string,
@@ -37,6 +51,9 @@ func (e *Engine) modelCommand(
 ) error {
 	if argument == "" {
 		models := strings.Join(e.options.Models, "\n")
+		if strings.TrimSpace(models) == "" {
+			models = replyNoModels
+		}
 
 		return e.sendText(ctx, chat.ChatID, models)
 	}

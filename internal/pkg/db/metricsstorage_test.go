@@ -135,3 +135,63 @@ func TestOpenMetricsStorageReplacesAnEarlierStaleFile(t *testing.T) {
 		staleMetricsTable,
 	)
 }
+
+// writeMetricsMigrationState leaves metrics.db with the recorded migration
+// version and dirty flag a failed or newer build would leave.
+func writeMetricsMigrationState(
+	t *testing.T,
+	directory string,
+	version int,
+	dirty bool,
+) {
+	t.Helper()
+
+	storage, err := OpenMetricsStorage(
+		context.Background(),
+		Config{Directory: directory},
+	)
+	require.NoError(t, err)
+
+	_, err = storage.sqlDB.ExecContext(
+		t.Context(),
+		"UPDATE schema_migrations SET version = ?, dirty = ?",
+		version, dirty,
+	)
+	require.NoError(t, err)
+	require.NoError(t, storage.Close())
+}
+
+func TestOpenMetricsStorageReplacesAFileItCannotMigrate(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		version int
+		dirty   bool
+	}{
+		{name: "dirty migration", version: 1, dirty: true},
+		{name: "version from a newer build", version: 99},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			directory := t.TempDir()
+			path := filepath.Join(directory, MetricsFileName)
+
+			writeMetricsMigrationState(
+				t, directory, testCase.version, testCase.dirty,
+			)
+
+			storage := openMetrics(t, directory)
+
+			assert.FileExists(t, path+metricsStaleSuffix)
+			assert.Contains(
+				t,
+				schemaObjectNames(t, storage.sqlDB),
+				"metric_observations",
+			)
+		})
+	}
+}

@@ -276,10 +276,11 @@ type Config struct {
 
 	// MaxMessageBytes bounds the caller-supplied "message" field in a
 	// message.send event. MaxSystemPromptBytes bounds its optional
-	// "systemPrompt.content" field. MaxStoredMessageBytes bounds any single
-	// message row, of any role, before it is written to the durable
+	// "systemPrompt.content" field. MaxStoredMessageBytes bounds the content
+	// of any single message, of any role, before it is written to the durable
 	// transcript, since a stored assistant or tool message is not otherwise
-	// bounded by a caller-facing setting.
+	// bounded by a caller-facing setting. Its thinking, tool calls, and
+	// provider reasoning are not counted.
 	MaxMessageBytes int `default:"262144"  env:"PEEN_MAX_MESSAGE_BYTES"` //nolint:lll // Immutable env tag.
 	// MaxImagesPerMessage and MaxImageBytes bound the images a message.send
 	// frame or one readFile call may carry.
@@ -742,6 +743,10 @@ func (c Config) validateDirectories(requireStateDirectory bool) error {
 		if err := c.validateStateSeparation(); err != nil {
 			return err
 		}
+
+		if err := c.validateWorkerSocketRoot(); err != nil {
+			return err
+		}
 	}
 
 	if c.WorkingDirectory != "" && !filepath.IsAbs(c.WorkingDirectory) {
@@ -768,8 +773,49 @@ func (c Config) validateLearnedDirectory(requireStateDirectory bool) error {
 		)
 	}
 
-	config := filepath.Clean(c.ConfigDirectory)
-	if learned == config || isAncestorPath(learned, config) {
+	// The literal paths are compared first, then the canonical ones, for the
+	// reason validateStateSeparation gives: a link can hide a directory from
+	// a string comparison.
+	if err := c.refuseLearnedOverlap(
+		learned,
+		c.ConfigDirectory,
+		requireStateDirectory,
+		cleanedPath,
+	); err != nil {
+		return err
+	}
+
+	return c.refuseLearnedOverlap(
+		learned,
+		c.ConfigDirectory,
+		requireStateDirectory,
+		canonicalDirectory,
+	)
+}
+
+// cleanedPath is the literal comparison pass: the path as written, cleaned.
+func cleanedPath(path string) (string, error) {
+	return filepath.Clean(path), nil
+}
+
+// refuseLearnedOverlap applies the learned directory rules to the directories
+// as resolve returns them.
+func (c Config) refuseLearnedOverlap(
+	learned, configDirectory string,
+	requireStateDirectory bool,
+	resolve func(string) (string, error),
+) error {
+	resolvedLearned, err := resolve(learned)
+	if err != nil {
+		return ctxerrors.Wrap(err, "resolve PEEN_LEARNED_DIR")
+	}
+
+	config, err := resolve(configDirectory)
+	if err != nil {
+		return ctxerrors.Wrap(err, "resolve PEEN_CONFIG_DIR")
+	}
+
+	if resolvedLearned == config || isAncestorPath(resolvedLearned, config) {
 		return ctxerrors.Wrap(
 			ErrInvalidConfig,
 			"PEEN_LEARNED_DIR must not be or contain PEEN_CONFIG_DIR",
@@ -781,11 +827,55 @@ func (c Config) validateLearnedDirectory(requireStateDirectory bool) error {
 	}
 
 	for _, private := range []string{c.StateDirectory, c.WorkerSocketRoot()} {
-		if PathsOverlap(learned, private) {
+		resolvedPrivate, err := resolve(private)
+		if err != nil {
+			return ctxerrors.Wrap(err, "resolve a private directory")
+		}
+
+		if PathsOverlap(resolvedLearned, resolvedPrivate) {
 			return ctxerrors.Wrap(
 				ErrInvalidConfig,
 				"PEEN_LEARNED_DIR must not overlap PEEN_STATE_DIR "+
 					"or PEEN_WORKER_SOCKET_DIR",
+			)
+		}
+	}
+
+	return nil
+}
+
+// validateWorkerSocketRoot keeps the worker socket root absolute and out of
+// the directory every Docker worker receives. A socket root inside
+// PEEN_CONFIG_DIR would put every session's socket directory inside that
+// mount.
+func (c Config) validateWorkerSocketRoot() error {
+	if c.WorkerSocketDirectory != "" &&
+		!filepath.IsAbs(c.WorkerSocketDirectory) {
+		return ctxerrors.Wrap(
+			ErrInvalidConfig,
+			"PEEN_WORKER_SOCKET_DIR must be absolute",
+		)
+	}
+
+	for _, resolve := range []func(string) (string, error){
+		cleanedPath,
+		canonicalDirectory,
+	} {
+		sockets, err := resolve(c.WorkerSocketRoot())
+		if err != nil {
+			return ctxerrors.Wrap(err, "resolve PEEN_WORKER_SOCKET_DIR")
+		}
+
+		config, err := resolve(c.ConfigDirectory)
+		if err != nil {
+			return ctxerrors.Wrap(err, "resolve PEEN_CONFIG_DIR")
+		}
+
+		if PathsOverlap(sockets, config) {
+			return ctxerrors.Wrap(
+				ErrInvalidConfig,
+				"PEEN_WORKER_SOCKET_DIR must not be, contain, or sit inside "+
+					"PEEN_CONFIG_DIR, which every worker receives",
 			)
 		}
 	}

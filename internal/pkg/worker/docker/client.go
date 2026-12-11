@@ -80,8 +80,9 @@ type CreateRequest struct {
 	// socket's group when the agent space mounts it.
 	Groups []string
 
-	// Env carries HOME, USER, LOGNAME, the configuration directory, and the
-	// launch document path. It never carries the credential itself.
+	// Env carries HOME, USER, LOGNAME, and the configuration directory. It
+	// never carries the credential itself: the launch document arrives on
+	// stdin.
 	Env map[string]string
 
 	// WorkingDirectory is the session workspace at its literal host path.

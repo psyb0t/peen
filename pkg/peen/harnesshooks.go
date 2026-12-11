@@ -43,8 +43,8 @@ type HarnessHookAction struct {
 	OnFailure   string            `yaml:"onFailure" json:"onFailure,omitempty"`
 }
 
-// Hook is one ordered matcher group from a layered hooks.yaml document.
-// ConfigLayer is true only for PEEN_CONFIG_DIR's hook document.
+// HarnessHook is one ordered matcher group from a layered hooks.yaml document.
+// ConfigLayer is true only for the document in Options.ConfigDirectory.
 type HarnessHook struct {
 	Name        string              `json:"name"`
 	Event       string              `json:"event"`

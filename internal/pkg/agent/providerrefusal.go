@@ -35,12 +35,43 @@ const (
 var providerRefusalSentinels = []error{
 	errProviderStreamCut,
 	commerr.ErrNotAuthenticated,
-	commerr.ErrNotFound,
 	commerr.ErrRateLimited,
-	commerr.ErrValidationFailed,
-	commerr.ErrInvalidArgument,
 	elelem.ErrContextExceeded,
 	elelem.ErrQuotaExhausted,
+}
+
+// providerCallSentinels are general-purpose sentinels that Peen's own code
+// returns as well. They count as a provider refusal only when the provider
+// call itself returned them, see markProviderCall.
+//
+//nolint:gochecknoglobals // A fixed list the classifier reads.
+var providerCallSentinels = []error{
+	commerr.ErrNotFound,
+	commerr.ErrValidationFailed,
+	commerr.ErrInvalidArgument,
+}
+
+// providerCallError marks a failure that came out of the provider request
+// itself, as opposed to the work Peen does around it.
+type providerCallError struct {
+	err error
+}
+
+func (e *providerCallError) Error() string {
+	return e.err.Error()
+}
+
+func (e *providerCallError) Unwrap() error {
+	return e.err
+}
+
+// markProviderCall tags err as the provider call's own failure.
+func markProviderCall(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &providerCallError{err: err}
 }
 
 // providerRefusalError is a provider answer the model activity will not
@@ -93,6 +124,17 @@ func isProviderRefusal(err error) bool {
 	}
 
 	for _, sentinel := range providerRefusalSentinels {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+
+	var call *providerCallError
+	if !errors.As(err, &call) {
+		return false
+	}
+
+	for _, sentinel := range providerCallSentinels {
 		if errors.Is(err, sentinel) {
 			return true
 		}

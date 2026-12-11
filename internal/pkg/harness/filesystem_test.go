@@ -44,6 +44,90 @@ func (r malformedCanonicalReader) Stat(string) (fs.FileInfo, error) {
 	return r.Reader.Stat(".")
 }
 
+// unopenableFileReader refuses to open one file, as a file the worker has no
+// permission to read does.
+type unopenableFileReader struct {
+	workspacefs.Reader
+
+	unopenable string
+}
+
+func (r unopenableFileReader) Open(name string) (fs.File, error) {
+	if name == r.unopenable {
+		return nil, fs.ErrPermission
+	}
+
+	return r.Reader.Open(name)
+}
+
+func (r unopenableFileReader) ReadFile(name string) ([]byte, error) {
+	if name == r.unopenable {
+		return nil, fs.ErrPermission
+	}
+
+	return r.Reader.ReadFile(name)
+}
+
+// In a virtual workspace an optional harness file that cannot be used is a
+// warning, as it is on the host, and the rest of the harness still loads.
+func TestVirtualWorkspaceWarnsAboutAnUnusableOptionalFile(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		files  map[string]string
+		reader func(workspacefs.Reader) workspacefs.Reader
+	}{
+		{
+			name: "directory with a harness file name",
+			files: map[string]string{
+				"AGENTS.md/note.txt": "not an instruction file",
+				"sub/AGENTS.md":      "child instructions",
+			},
+			reader: func(reader workspacefs.Reader) workspacefs.Reader {
+				return reader
+			},
+		},
+		{
+			name: "file that cannot be opened",
+			files: map[string]string{
+				"AGENTS.md":     "root instructions",
+				"sub/AGENTS.md": "child instructions",
+			},
+			reader: func(reader workspacefs.Reader) workspacefs.Reader {
+				return unopenableFileReader{
+					Reader: reader, unopenable: "AGENTS.md",
+				}
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			memory, err := workspacefs.NewMemory(tc.files)
+			require.NoError(t, err)
+
+			resolver, err := NewResolver(t.TempDir(), Limits{},
+				WithWorkspaceFilesystem(
+					tc.reader(workspacefs.ReadOnly{Source: memory}), true))
+			require.NoError(t, err)
+
+			snapshot, err := resolver.ResolveDirectory("sub")
+			require.NoError(t, err)
+			assert.NotEmpty(t, snapshot.Warnings())
+
+			contents := make([]string, 0, len(snapshot.Instructions()))
+			for _, instruction := range snapshot.Instructions() {
+				contents = append(contents, instruction.Content)
+			}
+
+			assert.Contains(t, contents, "child instructions")
+		})
+	}
+}
+
 func TestCanonicalDirectoryRejectsMalformedVirtualAliases(t *testing.T) {
 	t.Parallel()
 	testCases := []struct{ name, canonical string }{

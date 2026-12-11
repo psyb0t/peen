@@ -74,7 +74,7 @@ func TestWorkersFindsOnlyPeenWorkersUnderTheController(t *testing.T) {
 		{PID: 21, ParentPID: 10, Args: []string{"/bin/peen", "exec"}},
 	}
 
-	found := workers(processes, 10)
+	found := workers(processes, 10, defaultPeenBinary)
 
 	pids := make([]int, 0, len(found))
 	for _, process := range found {

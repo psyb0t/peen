@@ -148,7 +148,11 @@ func (s *Store) getFeedSignal() FeedSignalFunc {
 
 // feedTransaction runs fn in one transaction and, once it commits, calls the
 // installed feed signal for every session whose feed gained rows during the
-// call, with the first sequence allocated for that session. fn's ctx carries
+// call, with the first sequence allocated for that session. The signal runs
+// after the commit and outside any lock the writers share, so two writers of
+// one session can signal in the opposite order of their sequences. The
+// consumer, control.FeedPump, keeps the lowest first sequence until its first
+// read, so it does not depend on the order. fn's ctx carries
 // the collector allocateFeedSequences records into, so every nested call that
 // forwards ctx unchanged participates automatically.
 func (s *Store) feedTransaction(

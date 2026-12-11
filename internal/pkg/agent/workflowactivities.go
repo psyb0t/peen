@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
@@ -143,9 +144,11 @@ func invokeWorkflowPhase[T any](
 	run func(context.Context) (T, error),
 ) (output T, err error) {
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			ctxscope.GetLogger(ctx).Error("workflow activity panicked",
-				"reason", "activity_panic")
+				"reason", "activity_panic",
+				"panic", recovered,
+				"stack", string(debug.Stack()))
 
 			err = ctxerrors.New("workflow activity panicked")
 		}

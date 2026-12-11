@@ -10,6 +10,7 @@ import (
 
 	"github.com/psyb0t/ctxerrors"
 	"github.com/psyb0t/ctxerrors/commerr"
+	"github.com/psyb0t/ctxscope"
 	"github.com/psyb0t/peen/internal/pkg/cronconfig"
 	"github.com/psyb0t/peen/internal/pkg/cronstore"
 	"github.com/psyb0t/peen/internal/pkg/db/models"
@@ -202,21 +203,44 @@ func (s *Scheduler) step(ctx context.Context) error {
 		scheduled := latestOccurrence(job.definition.Schedule,
 			job.record.NextScheduledAt, now)
 
+		// One job's failure is that job's: it is logged and keeps its
+		// baseline, so the next pass tries the same occurrence again. A
+		// failure returned from here would stop the loop, and with it the
+		// whole controller.
 		next := job.definition.Schedule.Next(scheduled).UTC()
 		if next.IsZero() {
-			return ctxerrors.Wrap(commerr.ErrInvalidState,
-				"cron schedule exhausted")
+			s.warnJob(ctx, job, "cron_schedule_exhausted",
+				ctxerrors.Wrap(commerr.ErrInvalidState,
+					"cron schedule exhausted"))
+
+			continue
 		}
 
 		if err := s.fire(ctx, job, scheduled, now); err != nil {
-			return err
+			s.warnJob(ctx, job, "cron_claim_failed", err)
+
+			continue
 		}
 
 		job.record.NextScheduledAt = next
 		if err := s.options.Store.SaveJob(ctx, &job.record); err != nil {
-			return ctxerrors.Wrap(err, "advance cron schedule")
+			s.warnJob(ctx, job, "cron_baseline_save_failed",
+				ctxerrors.Wrap(err, "advance cron schedule"))
 		}
 	}
 
 	return nil
+}
+
+func (s *Scheduler) warnJob(
+	ctx context.Context,
+	job *jobState,
+	reason string,
+	err error,
+) {
+	ctxscope.GetLogger(ctx).Warn("scheduled job pass failed, retrying later",
+		"reason", reason,
+		"job_name", job.definition.Name,
+		"err", err,
+	)
 }

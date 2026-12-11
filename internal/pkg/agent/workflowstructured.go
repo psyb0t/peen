@@ -67,6 +67,7 @@ func (c *rootWorkflowCallbacks) structuredOutput(
 	return c.runtime.runStructuredOutput(ctx, shared.prepared, input)
 }
 
+//nolint:funlen // One retry loop over the structured answer.
 func (r *Runtime) runStructuredOutput(
 	ctx context.Context,
 	prepared *preparedTurn,
@@ -89,6 +90,10 @@ func (r *Runtime) runStructuredOutput(
 		return input.Result, err
 	}
 
+	// rejected is the answer the last attempt gave, shown to the model with
+	// the reason it was refused. The saved result keeps only the reason.
+	rejected := ""
+
 	for attempt := 0; attempt < r.outputSchemaAttempts; attempt++ {
 		if limitErr := turnTokenLimitFor(conversation.Usage,
 			conversation.Limits, false); limitErr != nil {
@@ -98,7 +103,8 @@ func (r *Runtime) runStructuredOutput(
 		}
 
 		response, callErr := r.structuredOutputAttempt(ctx, prepared,
-			input.Round, conversation, schema, input.Result.OutputError)
+			input.Round, conversation, schema, rejected,
+			input.Result.OutputError)
 		if callErr != nil {
 			return input.Result, ctxerrors.Wrap(callErr,
 				"run structured output attempt")
@@ -117,6 +123,7 @@ func (r *Runtime) runStructuredOutput(
 			break
 		}
 
+		rejected = response.Text
 		input.Result.OutputError = events.TruncateToRuneBoundary(
 			publicerror.Text(validateErr.Error()), outputSchemaErrorBytes)
 	}
@@ -135,10 +142,11 @@ func (r *Runtime) structuredOutputAttempt(
 	input workflowRoundInput,
 	conversation workflowConversation,
 	schema json.RawMessage,
+	rejected string,
 	validationError string,
 ) (*elelem.Response, error) {
 	encoded, err := structuredOutputRequestContext(conversation,
-		validationError)
+		rejected, validationError)
 	if err != nil {
 		return nil, ctxerrors.Wrap(err, "encode final output request context")
 	}
@@ -188,11 +196,19 @@ func (r *Runtime) structuredOutputAttempt(
 
 func structuredOutputRequestContext(
 	conversation workflowConversation,
+	rejected string,
 	validationError string,
 ) (json.RawMessage, error) {
 	conversation.Tools = nil
 
 	conversation.Messages = slices.Clone(conversation.Messages)
+	if rejected != "" {
+		conversation.Messages = append(conversation.Messages, elelem.Message{
+			Role:    elelem.RoleAssistant,
+			Content: elelem.Text(rejected),
+		})
+	}
+
 	if validationError != "" {
 		conversation.Messages = append(conversation.Messages, elelem.Message{
 			Role: elelem.RoleUser,

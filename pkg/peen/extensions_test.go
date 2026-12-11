@@ -251,3 +251,77 @@ func TestDynamicModelResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomToolSchemaReferencesAreOnlyRefusedWhereASchemaIsExpected(
+	t *testing.T,
+) {
+	t.Parallel()
+	testCases := []struct {
+		name    string
+		schema  string
+		wantErr bool
+	}{
+		{
+			name: "property named ref",
+			schema: `{"type":"object","properties":{` +
+				`"$ref":{"type":"string"}}}`,
+			wantErr: false,
+		},
+		{
+			name: "ref key inside an enum value",
+			schema: `{"type":"object","properties":{"target":{` +
+				`"enum":[{"$ref":"#/x"}]}}}`,
+		},
+		{
+			name: "ref key inside a default value",
+			schema: `{"type":"object","properties":{"target":{` +
+				`"type":"object","default":{"$ref":"#/x"}}}}`,
+		},
+		{
+			name:    "ref in a property schema",
+			schema:  `{"type":"object","properties":{"a":{"$ref":"#/x"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "ref at the top",
+			schema:  `{"type":"object","$ref":"#/x"}`,
+			wantErr: true,
+		},
+		{
+			name: "ref inside a property named ref",
+			schema: `{"type":"object","properties":{"$ref":{` +
+				`"$ref":"#/x"}}}`,
+			wantErr: true,
+		},
+		{
+			name: "ref in a combined schema",
+			schema: `{"type":"object","anyOf":[{"properties":{}},` +
+				`{"$ref":"#/x"}]}`,
+			wantErr: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			options := validOptions(t)
+			options.Workspace = t.TempDir()
+			options.Tools = []peen.Tool{{
+				Name: "refTool", Description: "Schema reference check.",
+				ArgumentsSchema: json.RawMessage(tc.schema),
+				Handler: func(
+					context.Context, peen.ToolInput,
+				) (peen.ToolResult, error) {
+					return peen.ToolResult{}, nil
+				},
+			}}
+			runtime, err := peen.New(options)
+			if tc.wantErr {
+				require.ErrorIs(t, err, commerr.ErrValidationFailed)
+
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, runtime.Close(context.Background()))
+		})
+	}
+}

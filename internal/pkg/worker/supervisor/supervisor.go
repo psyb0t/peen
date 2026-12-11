@@ -8,6 +8,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -28,11 +29,12 @@ const (
 	// register. A worker that has not connected by then is treated as failed
 	// and its generation is recorded that way.
 	defaultReadyTimeout = 60 * time.Second
-
-	// defaultStopTimeout bounds a graceful stop before the launcher is asked
-	// to end the worker outright.
-	defaultStopTimeout = 20 * time.Second
 )
+
+// DefaultStopTimeout bounds a graceful stop before the launcher is asked to
+// end the worker outright. The controller's shutdown deadline is sized from
+// it.
+const DefaultStopTimeout = 20 * time.Second
 
 // Options builds a supervisor.
 type Options struct {
@@ -90,11 +92,45 @@ type Supervisor struct {
 // supervised is one session's live worker and the machinery behind it.
 type supervised struct {
 	generationID uuid.UUID
-	listener     *protocol.Listener
-	process      worker.Process
 	ready        chan struct{}
 	readyOnce    sync.Once
 	agentSpace   worker.AgentSpace
+
+	// mutex guards listener and process. The entry is in the supervisor's map
+	// before a launch sets them, and a caller outside the lifecycle gate may
+	// read them meanwhile.
+	mutex    sync.Mutex
+	listener *protocol.Listener
+	process  worker.Process
+}
+
+func (h *supervised) setListener(listener *protocol.Listener) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	h.listener = listener
+}
+
+func (h *supervised) currentListener() *protocol.Listener {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	return h.listener
+}
+
+func (h *supervised) setProcess(process worker.Process) {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	h.process = process
+}
+
+//nolint:ireturn // The Process contract is the held value.
+func (h *supervised) currentProcess() worker.Process {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	return h.process
 }
 
 // New validates the supervisor's dependencies.
@@ -122,7 +158,7 @@ func New(options Options) (*Supervisor, error) {
 	}
 
 	if options.StopTimeout <= 0 {
-		options.StopTimeout = defaultStopTimeout
+		options.StopTimeout = DefaultStopTimeout
 	}
 
 	if options.Launchers == nil {
@@ -174,7 +210,12 @@ func (s *Supervisor) Ensure(
 	}
 	defer release()
 
-	if live, found := s.live(request.SessionID); found {
+	live, found, err := s.liveInRequestedSpace(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+
+	if found {
 		return live, nil
 	}
 
@@ -433,7 +474,7 @@ func (s *Supervisor) start(
 		return nil, ctxerrors.Wrap(err, "open the worker socket")
 	}
 
-	held.listener = listener
+	held.setListener(listener)
 
 	serveCtx := context.WithoutCancel(ctx)
 
@@ -461,7 +502,7 @@ func (s *Supervisor) start(
 		return nil, err
 	}
 
-	held.process = process
+	held.setProcess(process)
 
 	if err := s.recordIdentity(ctx, held, process.Describe()); err != nil {
 		return nil, err
@@ -545,7 +586,7 @@ func (s *Supervisor) awaitRegistration(
 		return nil, ctxerrors.Wrap(ctx.Err(), "await worker registration")
 	}
 
-	registered, found := held.listener.Connected()
+	registered, found := held.currentListener().Connected()
 	if !found {
 		return nil, ctxerrors.Wrap(
 			worker.ErrWorkerLaunchFailed,
@@ -644,11 +685,68 @@ func (s *Supervisor) live(sessionID uuid.UUID) (*protocol.Worker, bool) {
 	held, found := s.sessions[sessionID]
 	s.mutex.Unlock()
 
-	if !found || held.listener == nil {
+	if !found {
 		return nil, false
 	}
 
-	return held.listener.Connected()
+	listener := held.currentListener()
+	if listener == nil {
+		return nil, false
+	}
+
+	return listener.Connected()
+}
+
+// liveInRequestedSpace returns the session's live worker when it runs in the
+// agent space the session now names. A worker left in another space, because
+// the session moved and the stop at the move did not happen, is stopped here
+// so the caller launches one in the right space. The caller holds the
+// session's lifecycle admission.
+func (s *Supervisor) liveInRequestedSpace(
+	ctx context.Context,
+	request EnsureRequest,
+) (*protocol.Worker, bool, error) {
+	live, found := s.live(request.SessionID)
+	if !found {
+		return nil, false, nil
+	}
+
+	wanted, _, err := s.agentSpaceFor(ctx, request)
+	if err != nil {
+		return nil, false, err
+	}
+
+	s.mutex.Lock()
+	held := s.sessions[request.SessionID]
+	s.mutex.Unlock()
+
+	if held == nil || (held.agentSpace.Name == wanted.Name &&
+		held.agentSpace.Revision == wanted.Revision) {
+		return live, true, nil
+	}
+
+	s.mutex.Lock()
+	if s.sessions[request.SessionID] == held {
+		delete(s.sessions, request.SessionID)
+	}
+	s.mutex.Unlock()
+
+	ctxscope.GetLogger(ctx).Info("replacing a worker in another agent space",
+		"session_id", request.SessionID.String(),
+		"from_agent_space", held.agentSpace.Name,
+		"to_agent_space", wanted.Name,
+	)
+
+	if err := s.stopHeld(ctx, request.SessionID, held); err != nil {
+		ctxscope.GetLogger(ctx).Warn(
+			"stopping the worker in the old agent space failed",
+			"reason", "agent_space_replacement_stop_failed",
+			"session_id", request.SessionID.String(),
+			"err", err,
+		)
+	}
+
+	return nil, false, nil
 }
 
 // Current reports a session's live worker without launching one.
@@ -690,14 +788,14 @@ func (s *Supervisor) abandon(
 
 	s.mutex.Unlock()
 
-	if held.process != nil {
+	if process := held.currentProcess(); process != nil {
 		stopCtx, cancel := context.WithTimeout(
 			context.WithoutCancel(ctx),
 			s.options.StopTimeout,
 		)
 		defer cancel()
 
-		if err := held.process.Stop(stopCtx); err != nil {
+		if err := process.Stop(stopCtx); err != nil {
 			logger.Warn(
 				"stopping a failed worker did not succeed",
 				"reason", "worker_stop_failed",
@@ -707,8 +805,8 @@ func (s *Supervisor) abandon(
 		}
 	}
 
-	if held.listener != nil {
-		held.listener.Close()
+	if listener := held.currentListener(); listener != nil {
+		listener.Close()
 	}
 
 	if err := s.options.Store.UpdateWorkerGenerationState(
@@ -777,7 +875,9 @@ func (s *Supervisor) stopHeld(
 
 	// Asking the worker to finish over the protocol comes first, so it can
 	// release its turn and record a final transition before the process ends.
-	if registered, connected := held.listener.Connected(); connected {
+	listener := held.currentListener()
+
+	if registered, connected := listener.Connected(); connected {
 		if err := registered.Shutdown(stopCtx); err != nil {
 			logger.Debug(
 				"the worker did not answer the shutdown command",
@@ -789,30 +889,49 @@ func (s *Supervisor) stopHeld(
 
 	var stopErr error
 
-	if held.process != nil {
-		if err := held.process.Stop(stopCtx); err != nil {
+	if process := held.currentProcess(); process != nil {
+		if err := process.Stop(stopCtx); err != nil {
 			stopErr = ctxerrors.Wrap(err, "stop the session worker")
+		} else {
+			s.recordExit(ctx, held)
 		}
-
-		s.recordExit(ctx, held)
 	}
 
-	held.listener.Close()
+	listener.Close()
+
+	return s.markStopped(ctx, held, stopErr)
+}
+
+// markStopped records how a stop ended. A worker that could not be stopped may
+// still be running, so its generation is failed with the reason rather than
+// recorded as a clean stop with an exit code nobody read.
+func (s *Supervisor) markStopped(
+	ctx context.Context,
+	held *supervised,
+	stopErr error,
+) error {
+	endState, detail := worker.StateStopped, ""
+	if stopErr != nil {
+		endState, detail = worker.StateFailed, stopErr.Error()
+	}
 
 	if err := s.options.Store.UpdateWorkerGenerationState(
 		ctx,
 		held.generationID,
-		string(worker.StateStopped),
-		"",
+		string(endState),
+		detail,
 	); err != nil {
-		return ctxerrors.Wrap(err, "mark the worker generation stopped")
+		return errors.Join(
+			stopErr,
+			ctxerrors.Wrapf(err, "mark the worker generation %s", endState),
+		)
 	}
 
 	return stopErr
 }
 
 func (s *Supervisor) recordExit(ctx context.Context, held *supervised) {
-	code, err := held.process.Wait()
+	code, err := held.currentProcess().Wait()
 	if err != nil {
 		ctxscope.GetLogger(ctx).Debug(
 			"reading the worker exit status failed",
@@ -852,10 +971,22 @@ func (s *Supervisor) StopAll(ctx context.Context) error {
 
 	s.mutex.Unlock()
 
-	var firstErr error
+	// Workers stop side by side, so shutdown takes as long as the slowest
+	// worker rather than the sum of all of them, and fits the process's
+	// shutdown deadline.
+	var (
+		wg       sync.WaitGroup
+		errMutex sync.Mutex
+		firstErr error
+	)
 
 	for _, sessionID := range sessions {
-		if err := s.Stop(ctx, sessionID); err != nil {
+		wg.Go(func() {
+			err := s.Stop(ctx, sessionID)
+			if err == nil {
+				return
+			}
+
 			ctxscope.GetLogger(ctx).Warn(
 				"stopping a session worker failed, continuing",
 				"reason", "shutdown_continues",
@@ -863,11 +994,15 @@ func (s *Supervisor) StopAll(ctx context.Context) error {
 				"err", err,
 			)
 
+			errMutex.Lock()
 			if firstErr == nil {
 				firstErr = err
 			}
-		}
+			errMutex.Unlock()
+		})
 	}
+
+	wg.Wait()
 
 	return firstErr
 }

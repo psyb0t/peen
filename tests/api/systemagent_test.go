@@ -127,6 +127,11 @@ func TestAPISystemTurnRunsReadsMetricsAndIsAudited(t *testing.T) {
 	opened := openSystemSession(t)
 	connection := openSessionConnection(t, opened.Session.Id)
 
+	// The container log outlives this test, so only what is written after
+	// this point can prove this turn was audited.
+	logsBefore, logsErr := integrationInfra.AppLogs(t.Context())
+	require.NoError(t, logsErr)
+
 	t.Cleanup(integrationInfra.DisableScriptedToolTurn)
 	integrationInfra.EnableScriptedToolTurn(testinfra.ScriptedToolTurn{
 		UserMessage: systemAgentMessage,
@@ -151,15 +156,16 @@ func TestAPISystemTurnRunsReadsMetricsAndIsAudited(t *testing.T) {
 	}
 
 	assert.Contains(t, transcript.String(), systemAgentAnswer)
-	assert.Contains(t, integrationInfra.LastSystemPrompt(), systemAgentIdentity)
+	assert.Contains(t, integrationInfra.SystemPromptFor(systemAgentMessage), systemAgentIdentity)
 
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		logs, err := integrationInfra.AppLogs(t.Context())
 		if err != nil {
 			return false
 		}
 
-		return strings.Contains(logs, systemAgentToolRecord)
+		return len(logs) > len(logsBefore) &&
+			strings.Contains(logs[len(logsBefore):], systemAgentToolRecord)
 	}, systemAgentAuditWait, systemAgentAuditTick)
 }
 
@@ -197,7 +203,7 @@ func TestSystemCommandRunsATurnInTheSystemSession(t *testing.T) {
 
 	require.Zero(t, exitCode, output)
 	assert.Contains(t, output, systemAgentAnswer)
-	assert.Contains(t, integrationInfra.LastSystemPrompt(), systemAgentIdentity)
+	assert.Contains(t, integrationInfra.SystemPromptFor(systemAgentCommandMessage), systemAgentIdentity)
 }
 
 func scriptSystemQuestion(t *testing.T) {
@@ -266,13 +272,21 @@ func TestSystemAgentReadsTheDatabaseWithSqlite(t *testing.T) {
 		FinalAnswer: systemAgentAnswer,
 	})
 
+	// The system session outlives this test, so only the messages this run
+	// adds can hold the answer.
+	systemSession := openSystemSession(t).Session.Id
+	messagesBefore := len(collectAllMessages(t, systemSession))
+
 	exitCode, output := runSystemCommand(t, systemAgentSQLMessage)
 
 	require.Zero(t, exitCode, output)
 
 	// The command line prints one line of a tool result, so the output of
 	// sqlite3 is read from the transcript.
-	messages := collectAllMessages(t, openSystemSession(t).Session.Id)
+	messages := collectAllMessages(t, systemSession)
+	require.GreaterOrEqual(t, len(messages), messagesBefore)
+
+	messages = messages[messagesBefore:]
 	hasResult := slices.ContainsFunc(messages, func(message api.Message) bool {
 		return message.Role == api.MessageRoleTool &&
 			strings.Contains(message.Content, systemAgentSQLResult)

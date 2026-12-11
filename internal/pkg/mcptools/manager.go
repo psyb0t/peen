@@ -252,31 +252,51 @@ func (m *Manager) Start(ctx context.Context) {
 	})
 }
 
-func (m *Manager) connect(
-	ctx context.Context,
-	server Server,
-) *serverState {
-	logger := runtimecontext.Logger(ctx)
+// connect starts one server and always returns its state. A panic while
+// starting is that server's failure: the state is built before the start
+// runs, so every reader still finds a state, never nil.
+//
+// The start runs under a context that the caller's cancellation does not
+// reach, bounded by StartTimeout alone. A turn that ends while a server is
+// starting must not record that server as unable to start for the rest of
+// the worker's life.
+func (m *Manager) connect(ctx context.Context, server Server) *serverState {
+	ctx = context.WithoutCancel(ctx)
 	state := &serverState{config: server}
 
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			logger.Error("MCP server start panicked",
-				"server", server.Name,
-				"panic", recovered,
-				"stack", string(debug.Stack()),
-			)
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				runtimecontext.Logger(ctx).Error("MCP server start panicked",
+					"server", server.Name,
+					"panic", recovered,
+					"stack", string(debug.Stack()),
+				)
 
-			state.failure = ctxerrors.Wrap(ErrServerUnavailable,
-				"start panicked")
-		}
+				state.failure = ctxerrors.Wrap(ErrServerUnavailable,
+					"start panicked")
+			}
+		}()
+
+		m.start(ctx, server, state)
 	}()
+
+	return state
+}
+
+// start connects server and records the connection or the failure in state.
+func (m *Manager) start(
+	ctx context.Context,
+	server Server,
+	state *serverState,
+) {
+	logger := runtimecontext.Logger(ctx)
 
 	target, err := m.target(ctx, server)
 	if err != nil {
 		state.failure = err
 
-		return state
+		return
 	}
 
 	startCtx, cancel := context.WithTimeout(ctx, m.options.StartTimeout)
@@ -293,7 +313,7 @@ func (m *Manager) connect(
 
 		state.failure = err
 
-		return state
+		return
 	}
 
 	logger.Info("MCP server started",
@@ -304,8 +324,6 @@ func (m *Manager) connect(
 
 	state.connection = connection
 	state.listPrompts(ctx, m.options.StartTimeout)
-
-	return state
 }
 
 // target is the elelem server for a configured one, with its secrets read

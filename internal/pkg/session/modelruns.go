@@ -545,6 +545,10 @@ func (s *Store) ListModelRuns(
 		query = query.Where(run.Stage.Eq(string(*options.Stage)))
 	}
 
+	if options.AgentRunID != nil {
+		query = query.Where(run.AgentRunID.Eq(*options.AgentRunID))
+	}
+
 	if options.State != nil {
 		query = query.Where(run.State.Eq(string(*options.State)))
 	}

@@ -40,6 +40,33 @@ func TestIsSessionBusy(t *testing.T) {
 			err:  errors.Join(commerr.ErrConflict, conflict),
 			busy: false,
 		},
+		{
+			name: "queue full",
+			err:  ctxerrors.Wrap(errQueueFull, "accept message"),
+			busy: false,
+		},
+		{
+			name: "agent space unchanged",
+			err:  errors.Join(commerr.ErrConflict, ErrAgentSpaceUnchanged),
+			busy: false,
+		},
+		{
+			name: "finished agent run",
+			err:  errors.Join(commerr.ErrConflict, ErrAgentRunFinished),
+			busy: false,
+		},
+		{
+			name: "pending inbox work",
+			err:  errors.Join(commerr.ErrConflict, ErrExecutionInboxPending),
+			busy: false,
+		},
+		{
+			name: "compaction predecessor changed",
+			err: errors.Join(
+				commerr.ErrConflict, errCompactionPredecessorChanged,
+			),
+			busy: false,
+		},
 		{name: "not found", err: commerr.ErrNotFound, busy: false},
 		{name: "nil", err: nil, busy: false},
 	}
