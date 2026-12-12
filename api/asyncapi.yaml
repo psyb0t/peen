@@ -26,7 +26,7 @@ info:
 
     ## Sequenced frames and replay
 
-    Every server frame except `message.completed` and `message.failed` is rendered from a stored record and carries `metadata.sequence`, its position in the session's feed. Sequences are per session, start at 1, and count up by one across root turn events, `agent.run.*` child steps, and `notice.created` frames. Peen sends a frame only after its record is committed, in sequence order. A sequenced frame's `id` is the stored record's ID, its `timestamp` is the record's creation time in Unix seconds, and its `triggeredBy` is null, so it reads the same live and replayed.
+    Every server frame except `message.completed` and `message.failed` is rendered from a stored record and carries `metadata.sequence`, its position in the session's feed. Sequences are per session, start at 1, and count up by one across root turn events, `agent.run.*` child steps, and `notice.created` frames, so a live client sees no gap while a turn runs. When a turn ends, Peen deletes its `content_block_start`, `content_block_delta`, and `content_block_stop` frames, because the stored messages hold the finished reply. When a child agent run ends as completed, failed, or cancelled, Peen deletes its `agent.run.text.delta` and `agent.run.thinking.delta` frames, because its `agent.run.assistant.message` frames hold the finished reply. That leaves gaps in the sequences the feed returns. A client never waits for a sequence that is not there: it continues from the `nextCursor` of the last page. Peen sends a frame only after its record is committed, in sequence order. A sequenced frame's `id` is the stored record's ID, its `timestamp` is the record's creation time in Unix seconds, and its `triggeredBy` is null, so it reads the same live and replayed.
 
     Track the last sequence applied per session. After connecting or reconnecting, call `GET /api/v1/session/feed` with that session's `X-Session-ID` and `cursor` set to the last sequence applied (0 for the start), apply the returned frames in order, and repeat with `nextCursor` while `hasMore` is true. Then apply live frames, skipping any whose sequence is not greater than the last one applied. `GET /api/v1/session` reports the feed head as `feedSequence`, and `activeTurnFeedSequence` while a turn runs.
 
@@ -1026,8 +1026,9 @@ components:
         Peen first closes any block the interruption left open. Peen stores the
         frame before it sends it, gives it a `metadata.sequence`, and sends it
         to every socket that is not filtered and to every socket filtered to
-        its session. `GET /api/v1/session/feed` replays it with the same `id`,
-        `timestamp`, and data.
+        its session. While the turn runs, `GET /api/v1/session/feed` replays it
+        with the same `id`, `timestamp`, and data. When the turn ends, Peen
+        deletes it, because the stored messages hold the finished reply.
       properties:
         id:
           type: string
@@ -1181,9 +1182,10 @@ components:
         call. Peen writes deltas in short batches, so they can arrive in
         bursts. Peen stores the frame before it sends it, gives it a
         `metadata.sequence`, and sends it to every socket that is not filtered
-        and to every socket filtered to its session.
+        and to every socket filtered to its session. While the turn runs,
         `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`,
-        and data.
+        and data. When the turn ends, Peen deletes it, because the stored
+        messages hold the finished reply.
       properties:
         id:
           type: string
@@ -1243,8 +1245,9 @@ components:
         `GET /api/v1/messages` returns the finished reply. Peen stores the
         frame before it sends it, gives it a `metadata.sequence`, and sends it
         to every socket that is not filtered and to every socket filtered to
-        its session. `GET /api/v1/session/feed` replays it with the same `id`,
-        `timestamp`, and data.
+        its session. While the turn runs, `GET /api/v1/session/feed` replays it
+        with the same `id`, `timestamp`, and data. When the turn ends, Peen
+        deletes it.
       properties:
         id:
           type: string
@@ -2620,9 +2623,11 @@ components:
         reply; use that frame as the final text. Peen stores the frame before
         it sends it, gives it a `metadata.sequence`, and sends it to every
         socket that is not filtered and to every socket filtered to its
-        session. `GET /api/v1/session/feed` replays it with the same `id`,
-        `timestamp`, and data. Its `metadata` carries `sessionId` and
-        `sequence` but never `requestId`.
+        session. While the run runs, `GET /api/v1/session/feed` replays it
+        with the same `id`, `timestamp`, and data. When the run ends as
+        completed, failed, or cancelled, Peen deletes it, because the run's
+        `agent.run.assistant.message` frames hold the finished reply. Its
+        `metadata` carries `sessionId` and `sequence` but never `requestId`.
       properties:
         id:
           type: string
@@ -2700,10 +2705,12 @@ components:
         `agent.run.assistant.message`, whose `reasoning` holds the whole text.
         Peen stores the frame before it sends it, gives it a
         `metadata.sequence`, and sends it to every socket that is not filtered
-        and to every socket filtered to its session.
+        and to every socket filtered to its session. While the run runs,
         `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`,
-        and data. Its `metadata` carries `sessionId` and `sequence` but never
-        `requestId`.
+        and data. When the run ends as completed, failed, or cancelled, Peen
+        deletes it, because the run's `agent.run.assistant.message` frames hold
+        the finished reasoning. Its `metadata` carries `sessionId` and
+        `sequence` but never `requestId`.
       properties:
         id:
           type: string

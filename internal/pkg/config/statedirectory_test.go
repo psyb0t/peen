@@ -41,6 +41,7 @@ func stateTestConfig() config.Config {
 		ModelRequestTimeout:    time.Minute,
 		HTTPListenAddress:      ":8080",
 		MetricsListenAddress:   "127.0.0.1:9090",
+		RetentionInterval:      time.Hour,
 	}.WithDockerEnvironment("", stateTestNoDockerSocket)
 }
 

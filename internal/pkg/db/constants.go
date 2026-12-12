@@ -20,4 +20,8 @@ const (
 	// workflowTaskWait bounds how long an empty workflow task claim waits
 	// for a write before it claims again.
 	workflowTaskWait = time.Second
+
+	// sqliteAutoVacuumIncremental is the value of PRAGMA auto_vacuum that
+	// keeps freed pages on a free list until incremental_vacuum returns them.
+	sqliteAutoVacuumIncremental = 2
 )

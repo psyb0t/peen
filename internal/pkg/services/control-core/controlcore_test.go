@@ -41,6 +41,9 @@ const (
 	coreTestContextTokens   = 8192
 	coreTestOutputTokens    = 1024
 
+	coreTestExecutionRetention = 720 * time.Hour
+	coreTestRetentionInterval  = time.Hour
+
 	coreTestDockerSocketName = "docker.sock"
 )
 
@@ -99,6 +102,8 @@ func newCoreFixtureWith(
 		ModelRequestTimeout:    time.Minute,
 		HTTPListenAddress:      reserveLoopbackAddress(t),
 		MetricsListenAddress:   reserveLoopbackAddress(t),
+		ExecutionRetention:     coreTestExecutionRetention,
+		RetentionInterval:      coreTestRetentionInterval,
 	}
 	// The machine running the test decides nothing about the Docker rule.
 	config = config.WithDockerEnvironment("", filepath.Join(root, "no-docker.sock"))

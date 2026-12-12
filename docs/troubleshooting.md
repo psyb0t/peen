@@ -31,6 +31,8 @@ Startup names the variable and the value it rejected, and `peen start` prints th
 | A database schema error that names files to delete | Before 1.0, Peen refuses a database from an earlier schema. | Follow [durable state and mounts](deployment.md#durable-state-and-mounts), which lists the files. |
 | The config and state directories overlap | `PEEN_CONFIG_DIR` and `PEEN_STATE_DIR` are equal, or one is inside the other. | Point them at [separate directories](configuration.md#directories). |
 | The metrics address is refused | `PEEN_METRICS_LISTEN_ADDRESS` is a wildcard or non-loopback address. | Use a loopback address such as `127.0.0.1:9090`. See [metrics](configuration.md#metrics). |
+| `PEEN_EXECUTION_RETENTION must not be negative` or `PEEN_RETENTION_INTERVAL must be positive` | A negative retention, or an interval of zero or less. | Use `0` to keep every execution, or a positive duration such as `720h`. See [retention](configuration.md#retention-and-disk-space). |
+| `PEEN_VACUUM_ON_START: converting <file>.db failed` | The one-time `VACUUM` could not run, usually for lack of disk space. The file is unchanged. | Free disk space of about twice the file's size, or remove the setting. See [one-time conversion](configuration.md#one-time-conversion-of-an-existing-database). |
 | A Docker profile or agent space value is refused | A bad value in `PEEN_DOCKER_PROFILES` or `PEEN_DEFAULT_AGENT_SPACE`. | See [why startup was refused](where-it-runs.md#why-startup-was-refused). |
 | `PEEN_TELEGRAM_TOKEN is missing or invalid`, `PEEN_TELEGRAM_ALLOWED_CHATS requires nonzero chat IDs`, or `PEEN_TELEGRAM_WORKSPACE must be absolute` | `PEEN_TELEGRAM=true` with incomplete settings. | Set all three. See [Telegram](configuration.md#telegram). |
 | `load cron jobs`, with the job and field it refused | `.agents/cron.yaml` is invalid, or a job names an agent space or Telegram chat the deployment does not allow. | Fix the job and restart. See [scheduled turns](cron.md). |
@@ -62,6 +64,18 @@ A default of `docker:<profile>` on a controller with no Docker daemon in reach p
 Peen checks every optional harness file on its own. If one is malformed, Peen keeps the rest, logs a warning, records a `harness.warning` event, and shows the file and the reason in the chat. Fix the reported file and send another message.
 
 A misspelled tool name in `allowed-tools` is caught when the agent runs, and that run fails with `agent allowed-tools names unavailable tool`. [Agent tools](tools.md) lists the names.
+
+## The disk is large or full
+
+The state directory holds `peen.db`, `workflows.db`, `metrics.db` and their `-wal` files. `peen_database_file_bytes{file}` on the [metrics listener](configuration.md#metrics) shows which one is big. Find out what is taking the space, then reclaim it.
+
+1. `peen logs` and the `retention pass` lines show what the retention runner removed and whether a step failed. A `retention step failed` line names the step and the error. Nothing logs until the first pass, 10 minutes after the controller starts.
+2. Executions older than `PEEN_EXECUTION_RETENTION` lose their steps and workflow history at the next pass, and the file shrinks after the pass returns the pages. To free space sooner, lower `PEEN_EXECUTION_RETENTION` and `PEEN_RETENTION_INTERVAL` and restart the controller. `0` keeps every execution, and then the files only grow.
+3. A file that was created before incremental auto vacuum keeps its free pages inside the file. Check with `sqlite3 -readonly <state directory>/peen.db "PRAGMA auto_vacuum; PRAGMA freelist_count"`: `0` for the first value means the file is not converted, and a large second value is space a pass cannot return. Set `PEEN_VACUUM_ON_START=true` and restart once, with free disk space of up to about twice that file's size and no writes expected while it rebuilds. See [one-time conversion](configuration.md#one-time-conversion-of-an-existing-database).
+4. When the disk is already full, the rebuild has no room. Free some space first, for example by moving `metrics.db` away, which Peen creates again, or by adding disk, and then convert.
+5. `metrics.db` is bounded by `PEEN_METRICS_RETENTION`. Delete it with its `-wal` and `-shm` files while Peen is stopped if you need the space at once.
+
+A refused start that names `PEEN_VACUUM_ON_START` means the rebuild failed and the file is unchanged. Free disk space and start again, or remove the setting to start without converting.
 
 ## A session keeps spending
 

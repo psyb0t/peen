@@ -73,10 +73,25 @@ These are the in-process equivalents of deployment settings. [`pkg/peen`](https:
 | `PEEN_MAX_AGENT_RUN_EVENT_BYTES` | `AgentLimits.MaxEventBytes` | `65536` |
 | `PEEN_MAX_ADHOC_AGENT_INSTRUCTION_BYTES` | `AgentLimits.MaxAdHocInstructionBytes` | `65536` |
 | `PEEN_ASK_TIMEOUT` | `AskTimeout` | `0` |
+| `PEEN_EXECUTION_RETENTION` | `ExecutionRetention` (negative keeps every execution) | `720h` |
+| `PEEN_RETENTION_INTERVAL` | `RetentionInterval` (negative is refused) | `1h` |
+| none | `DisableRetention` | `false` |
+| `PEEN_VACUUM_ON_START` | none | not offered |
 
 Audit settings map `PEEN_LOG_DIRECTORY` to `AuditLog.Directory` and `PEEN_LOG_RETENTION` to `AuditLog.Retention`, which defaults to 336 hours. Set `AuditLog.Enabled` to enable the private sink. An empty audit directory uses StateDirectory/logs. `Logger` supplies the slog sink; `MetricsRegisterer` supplies the metrics destination. The embedding package starts no metrics listener.
 
 HarnessLimits uses the harness defaults: 256 files, 64 instructions, 64 skills, 64 agents, 64 event handlers, 256 hooks, 1024 directory entries, 128 KiB per file and 1 MiB total context. EventLimits.SubscriberBuffer defaults to 32. These values have no corresponding PEEN environment variables.
+
+## Retention
+
+A runtime with a file-backed store starts the same retention runner as the controller, so the files under `StateDirectory` stay bounded without extra code. The runner prunes the steps, events and workflow history of finished executions older than `ExecutionRetention`, rewrites older rows into the compact form, deletes unreferenced content blobs and returns free pages to the file system, as [configuration](configuration.md#retention-and-disk-space) describes. It runs its first pass after 10 minutes, or after one `RetentionInterval` when that is shorter, and then once per interval. `Runtime.Close` stops it before SQLite closes.
+
+- `ExecutionRetention` zero takes `720h`, 30 days. A negative value keeps every execution's steps and workflow history.
+- `RetentionInterval` zero takes one hour, and a negative value makes `New` fail.
+- `DisableRetention: true` starts no runner. A runtime with `InMemoryStore` starts none either.
+- The runner logs through `Logger`, and with `MetricsRegisterer` set its `peen_retention_removed_total` counter is registered there.
+
+An embedding program that already holds a database from an earlier release keeps its free pages until it is converted once. Convert it while the program is stopped, with `sqlite3 <file> "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;"` on `peen.db` and `workflows.db` in `StateDirectory`. The conversion needs free disk space of about twice the file's size. `PEEN_VACUUM_ON_START` has no embedded equivalent.
 
 Additional ToolLimits fields cover patches and jobs: MaxPatchBytes 1 MiB, MaxPatchFiles 64, MaxPatchHunks 256, MaxPatchChangedBytes 4 MiB, MaxJobOutputLines 2000, MaxReadJobOutputLines 500, JobStopGracePeriod 10 seconds and MaxListJobs 500. They use the same tool defaults as a controller.
 

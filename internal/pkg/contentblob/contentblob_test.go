@@ -146,9 +146,12 @@ func TestCompactKeepsObjectKeysInline(t *testing.T) {
 	key := strings.Repeat("k", MinBlobBytes)
 	raw := []byte(`{"` + key + `" : "value"}`)
 
-	compacted, blobs := Compact(raw)
-	assert.Empty(t, blobs)
-	assert.Equal(t, string(raw), string(compacted))
+	_, blobs := roundTrip(t, raw)
+	require.Len(t, blobs, 1, "the object, and no blob of the key alone")
+
+	for _, data := range blobs {
+		assert.Equal(t, string(raw), string(data))
+	}
 }
 
 func TestCompactLeavesDocumentsAlone(t *testing.T) {
@@ -163,7 +166,7 @@ func TestCompactLeavesDocumentsAlone(t *testing.T) {
 	}{
 		{name: "short document", raw: []byte(`{"a":"b"}`)},
 		{name: "nothing long", raw: encode(t, map[string]string{
-			"a": strings.Repeat("x", 300), "b": strings.Repeat("y", 300),
+			"a": strings.Repeat("x", 240), "b": strings.Repeat("y", 240),
 		})},
 		{name: "unterminated string", raw: []byte(`{"a":"` + long)},
 		{name: "not JSON", raw: []byte(`[` + strings.Repeat(`tru,`, 200) + `]`)},
@@ -377,6 +380,7 @@ func TestCompactKeepsAGrowingHistoryCopyBounded(t *testing.T) {
 	var (
 		inline     int
 		blobBytes  int
+		copyBytes  int
 		lastCopy   int
 		largestRef int
 	)
@@ -411,13 +415,14 @@ func TestCompactKeepsAGrowingHistoryCopyBounded(t *testing.T) {
 		require.Equal(t, string(raw), string(expanded))
 
 		inline += len(raw)
+		copyBytes += len(compacted)
 		lastCopy = len(compacted)
 		largestRef = max(largestRef, len(References(compacted)))
 	}
 
 	assert.Less(t, lastCopy, 6<<10,
 		"a copy of a long history must stay a few kilobytes")
-	assert.Less(t, lastCopy+blobBytes, inline/20,
+	assert.Less(t, copyBytes+blobBytes, inline/10,
 		"all copies and their blobs must be a small part of the inline size")
 	assert.Less(t, largestRef, 2*rounds/runBoundaryModulus,
 		"runs, not single messages, are referenced")

@@ -43,9 +43,11 @@ The agent runs with Peen's full tool set and your account's access in the worksp
 
 The config directory must exist. SQLite and hook state live in StateDirectory; leaving it empty uses ConfigDirectory with a `-state` suffix. Equal, nested or symlink-overlapping config and state directories fail validation. Workspace selects the initial session; leaving it empty captures the working directory once.
 
-Call `runtime.Close(ctx)` after the last operation. Close refuses new work, waits for active calls, pauses unfinished workflows, stops jobs, drains its workflow workers, and closes SQLite, subscriptions and the private audit sink. If the context expires, Close cancels admitted calls and leaves resources available for a later Close to finish cleanup. Repeated successful calls are harmless. Each concurrent caller observes its own deadline. A synchronous event sink must return before its turn can finish; call Close outside a sink.
+Call `runtime.Close(ctx)` after the last operation. Close refuses new work, waits for active calls, pauses unfinished workflows, stops jobs, drains its workflow workers, stops the retention runner, and closes SQLite, subscriptions and the private audit sink. If the context expires, Close cancels admitted calls and leaves resources available for a later Close to finish cleanup. Repeated successful calls are harmless. Each concurrent caller observes its own deadline. A synchronous event sink must return before its turn can finish; call Close outside a sink.
 
 If `New` fails during workflow startup, it cancels admitted work, drains started workers and releases owned storage and telemetry before returning the error. Cleanup still runs when durable recovery or pausing fails.
+
+A runtime with a file-backed store also starts a retention runner that prunes finished executions older than 30 days and keeps the SQLite files from growing without limit. `ExecutionRetention`, `RetentionInterval` and `DisableRetention` change or turn it off. See [retention in the option mapping](embedding-options.md#retention).
 
 `InMemoryStore: true` uses the production SQLite schema in memory. Hook state uses a private temporary directory removed on Close. Runtime does not close caller-owned model clients, command runners or filesystems.
 

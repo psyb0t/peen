@@ -193,8 +193,16 @@ func TestProviderStreamTurnKeepsOnlyCompletedAttempt(t *testing.T) {
 		cutStreamChunk("partial", ""),
 		cutStreamChunk("whole answer", "stop")+"data: [DONE]\n\n")
 	base := newNativeRunnerFixture(t, cutStreamDriver(t, baseURL))
+	// Ending the turn deletes its streamed blocks from storage, so the
+	// blocks are read from the live stream.
+	var live []Event
 	result, err := base.runtime.Run(t.Context(), TurnRequest{
 		RequestID: uuid.New(), Message: "answer the request",
+		OnEvent: func(event Event) error {
+			live = append(live, event)
+
+			return nil
+		},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "whole answer", result.Text)
@@ -223,20 +231,17 @@ func TestProviderStreamTurnKeepsOnlyCompletedAttempt(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Items[0].RetryAttemptCount)
 	assert.Contains(t, calls.Items[0].RetryAttemptsJSON,
 		"without a finish reason")
-	events, err := base.store.ListEvents(t.Context(), base.runtime.sessionID,
-		session.ListEventsOptions{})
-	require.NoError(t, err)
 	var starts, stops []int
 	var retries int
-	for _, event := range events.Items {
-		switch event.EventType {
+	for _, event := range live {
+		switch event.Type {
 		case essessey.EventTypeContentBlockStart,
 			essessey.EventTypeContentBlockStop:
 			var block struct {
 				Index int `json:"index"`
 			}
-			require.NoError(t, json.Unmarshal([]byte(event.PayloadJSON), &block))
-			if event.EventType == essessey.EventTypeContentBlockStart {
+			require.NoError(t, json.Unmarshal(event.Payload, &block))
+			if event.Type == essessey.EventTypeContentBlockStart {
 				starts = append(starts, block.Index)
 			} else {
 				stops = append(stops, block.Index)

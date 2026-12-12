@@ -27,13 +27,16 @@ const (
 // session database. See package contentblob.
 type ContentBlobStore struct {
 	gormDB *gorm.DB
+	// writes is shared by every store of one handle. It is nil for a store
+	// built without a handle, which then cannot be swept.
+	writes *blobWrites
 }
 
 var _ contentblob.Store = (*ContentBlobStore)(nil)
 
 // ContentBlobs returns the blob store of this database.
 func (h *Handle) ContentBlobs() *ContentBlobStore {
-	return &ContentBlobStore{gormDB: h.GormDB}
+	return &ContentBlobStore{gormDB: h.GormDB, writes: h.blobWrites}
 }
 
 // PutContentBlobs stores blobs. Storing a blob that is already stored is a
@@ -115,8 +118,9 @@ func findContentBlobs(
 }
 
 // installContentBlobExpansion restores compacted columns after every query
-// that loads executions or execution activities, so every reader sees the
-// documents that were saved. The session store compacts them on write.
+// that loads executions, execution activities, execution events, model calls,
+// or model runs, so every reader sees the documents that were saved. The
+// session store compacts them on write.
 func installContentBlobExpansion(database *gorm.DB) error {
 	expander := &contentExpander{
 		cache:     contentblob.NewCache(contentblob.DefaultCacheBytes),
@@ -197,7 +201,80 @@ func compactedColumns(dest any) []*string {
 		return columns
 	}
 
+	if columns, ok := loadedModelRunColumns(dest); ok {
+		return columns
+	}
+
+	if columns, ok := loadedExecutionEventColumns(dest); ok {
+		return columns
+	}
+
 	return loadedExecutionColumns(dest)
+}
+
+func loadedModelRunColumns(dest any) ([]*string, bool) {
+	var columns []*string
+
+	switch loaded := dest.(type) {
+	case *models.ModelRun:
+		columns = modelRunColumns(columns, loaded)
+	case **models.ModelRun:
+		columns = modelRunColumns(columns, *loaded)
+	case *[]*models.ModelRun:
+		for _, run := range *loaded {
+			columns = modelRunColumns(columns, run)
+		}
+	case *[]models.ModelRun:
+		for index := range *loaded {
+			columns = modelRunColumns(columns, &(*loaded)[index])
+		}
+	default:
+		return nil, false
+	}
+
+	return columns, true
+}
+
+func modelRunColumns(columns []*string, run *models.ModelRun) []*string {
+	if run == nil {
+		return columns
+	}
+
+	return appendCompacted(columns, &run.ResponseMessagesJSON)
+}
+
+func loadedExecutionEventColumns(dest any) ([]*string, bool) {
+	var columns []*string
+
+	switch loaded := dest.(type) {
+	case *models.ExecutionEvent:
+		columns = executionEventColumns(columns, loaded)
+	case **models.ExecutionEvent:
+		columns = executionEventColumns(columns, *loaded)
+	case *[]*models.ExecutionEvent:
+		for _, event := range *loaded {
+			columns = executionEventColumns(columns, event)
+		}
+	case *[]models.ExecutionEvent:
+		for index := range *loaded {
+			columns = executionEventColumns(columns, &(*loaded)[index])
+		}
+	default:
+		return nil, false
+	}
+
+	return columns, true
+}
+
+func executionEventColumns(
+	columns []*string,
+	event *models.ExecutionEvent,
+) []*string {
+	if event == nil {
+		return columns
+	}
+
+	return appendCompacted(columns, &event.PayloadJSON)
 }
 
 func loadedModelCallColumns(dest any) ([]*string, bool) {

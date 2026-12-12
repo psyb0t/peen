@@ -54,6 +54,13 @@ func newEmbeddedRuntime(
 		)
 	}
 
+	runner, err := startRetention(options, assembled, configuration)
+	if err != nil {
+		return nil, errors.Join(err, runtime.abortStartup())
+	}
+
+	runtime.retention = runner
+
 	return runtime, nil
 }
 
@@ -61,6 +68,9 @@ func newEmbeddedRuntime(
 // on a successful durable pause or a later Close retry.
 func (r *Runtime) abortStartup() error {
 	ctx := context.Background()
+
+	r.stopRetention()
+
 	result := cancelStartupOperations(ctx, r.internal)
 	w := r.workflows
 	w.mutex.Lock()

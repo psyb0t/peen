@@ -15,6 +15,7 @@ import (
 	internalconfig "github.com/psyb0t/peen/internal/pkg/config"
 	"github.com/psyb0t/peen/internal/pkg/db"
 	"github.com/psyb0t/peen/internal/pkg/events"
+	"github.com/psyb0t/peen/internal/pkg/retention"
 	"github.com/psyb0t/peen/internal/pkg/session"
 	"github.com/psyb0t/peen/internal/pkg/tools"
 )
@@ -49,6 +50,8 @@ type Runtime struct {
 	temporaryState string
 	eventHub       *eventHub
 	telemetry      *telemetry
+	// retention is nil with an in-memory store or DisableRetention.
+	retention *retention.Runner
 }
 
 // New builds one Runtime from explicit, validated dependencies.
@@ -161,6 +164,8 @@ func (r *Runtime) closeState(ctx context.Context) error {
 	if r.stateClosed.Load() {
 		return nil
 	}
+
+	r.stopRetention()
 
 	if err := r.shutdown(ctx); err != nil {
 		return ctxerrors.Wrap(err, "shut down embedded runtime")

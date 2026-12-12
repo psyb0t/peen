@@ -78,8 +78,48 @@ type FeedPage struct {
 // one feedTransaction call, so the caller can signal each session once after
 // commit.
 type feedCollector struct {
-	mu    sync.Mutex
-	first map[uuid.UUID]int64
+	mu        sync.Mutex
+	first     map[uuid.UUID]int64
+	ended     []endedTurn
+	endedRuns []endedAgentRun
+}
+
+// endedTurn names a turn that ended during a feed transaction.
+type endedTurn struct {
+	sessionID uuid.UUID
+	turnID    uuid.UUID
+}
+
+// recordEndedTurn notes that the transaction ended the turn, so its streamed
+// frames are deleted once the transaction commits.
+func (c *feedCollector) recordEndedTurn(sessionID, turnID uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.ended = append(c.ended, endedTurn{sessionID: sessionID, turnID: turnID})
+}
+
+func (c *feedCollector) endedTurns() []endedTurn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.ended)
+}
+
+// recordEndedAgentRun notes that the transaction ended the child run, so its
+// streamed fragments are deleted once the transaction commits.
+func (c *feedCollector) recordEndedAgentRun(run endedAgentRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.endedRuns = append(c.endedRuns, run)
+}
+
+func (c *feedCollector) endedAgentRuns() []endedAgentRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.endedRuns)
 }
 
 func newFeedCollector() *feedCollector {
@@ -172,14 +212,16 @@ func (s *Store) feedTransaction(
 
 	recordObservations()
 
-	signal := s.getFeedSignal()
-	if signal == nil {
-		return nil
+	if signal := s.getFeedSignal(); signal != nil {
+		for sessionID, first := range collector.snapshot() {
+			signal(sessionID, first)
+		}
 	}
 
-	for sessionID, first := range collector.snapshot() {
-		signal(sessionID, first)
-	}
+	// The signal goes first so live clients get the streamed frames of the
+	// turn before they are deleted.
+	s.deleteEndedTurnStreams(ctx, collector.endedTurns())
+	s.deleteEndedAgentRunStreams(ctx, collector.endedAgentRuns())
 
 	return nil
 }
@@ -354,6 +396,14 @@ func listFeedPage(
 	nextCursor := cursor
 	if len(items) > 0 {
 		nextCursor = items[len(items)-1].Sequence
+	}
+
+	// The streamed frames of an ended turn are deleted, so the sequences of
+	// the last page can end before the head. This read saw every row up to
+	// the head, so the cursor moves past that gap instead of asking for it
+	// again.
+	if !hasMore && session.FeedSequence > nextCursor {
+		nextCursor = session.FeedSequence
 	}
 
 	return &FeedPage{

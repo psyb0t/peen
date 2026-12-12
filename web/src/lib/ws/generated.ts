@@ -745,7 +745,7 @@ export function validateMessageFailedCode(
 }
 
 /**
- * Opens content block `data.index` of the model's reply. Peen emits it as the model streams. Text and thinking blocks open on their first fragment; tool blocks open when the call starts and when its result arrives. Deltas for the block follow, and a `content_block_stop` with the same index closes it. When a turn resumes after an interruption, Peen first closes any block the interruption left open. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data.
+ * Opens content block `data.index` of the model's reply. Peen emits it as the model streams. Text and thinking blocks open on their first fragment; tool blocks open when the call starts and when its result arrives. Deltas for the block follow, and a `content_block_stop` with the same index closes it. When a turn resumes after an interruption, Peen first closes any block the interruption left open. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. While the turn runs, `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. When the turn ends, Peen deletes it, because the stored messages hold the finished reply.
  */
 export interface ContentBlockStart {
   /**
@@ -987,7 +987,7 @@ export function validateContentBlockToolResultStart(
 }
 
 /**
- * Appends to open content block `data.index`. To render a live reply, fold a turn's deltas in arrival order: append `text_delta` and `thinking_delta` text to their block, and attach each tool block to its call. Peen writes deltas in short batches, so they can arrive in bursts. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data.
+ * Appends to open content block `data.index`. To render a live reply, fold a turn's deltas in arrival order: append `text_delta` and `thinking_delta` text to their block, and attach each tool block to its call. Peen writes deltas in short batches, so they can arrive in bursts. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. While the turn runs, `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. When the turn ends, Peen deletes it, because the stored messages hold the finished reply.
  */
 export interface ContentBlockDelta {
   /**
@@ -1208,7 +1208,7 @@ export function validateJSONPartialDelta(
 }
 
 /**
- * Closes content block `data.index`. No more deltas arrive for that index in this turn. When the turn ends, its messages are stored and `GET /api/v1/messages` returns the finished reply. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data.
+ * Closes content block `data.index`. No more deltas arrive for that index in this turn. When the turn ends, its messages are stored and `GET /api/v1/messages` returns the finished reply. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. While the turn runs, `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. When the turn ends, Peen deletes it.
  */
 export interface ContentBlockStop {
   /**
@@ -3431,7 +3431,7 @@ export function validateAgentRunDefinition(
 }
 
 /**
- * One fragment of a child's reply text as the model streams it. Append the fragments of a run in sequence order to show the reply live. Every fragment is stored as its own record. A model round's fragments precede that round's `agent.run.assistant.message`, which holds the assembled reply; use that frame as the final text. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. Its `metadata` carries `sessionId` and `sequence` but never `requestId`.
+ * One fragment of a child's reply text as the model streams it. Append the fragments of a run in sequence order to show the reply live. Every fragment is stored as its own record. A model round's fragments precede that round's `agent.run.assistant.message`, which holds the assembled reply; use that frame as the final text. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. While the run runs, `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. When the run ends as completed, failed, or cancelled, Peen deletes it, because the run's `agent.run.assistant.message` frames hold the finished reply. Its `metadata` carries `sessionId` and `sequence` but never `requestId`.
  */
 export interface AgentRunTextDelta {
   /**
@@ -3548,7 +3548,7 @@ export function validateTextPayload(
 }
 
 /**
- * One fragment of a child's reasoning, sent only for models that stream readable reasoning. A model round's fragments precede that round's `agent.run.assistant.message`, whose `reasoning` holds the whole text. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. Its `metadata` carries `sessionId` and `sequence` but never `requestId`.
+ * One fragment of a child's reasoning, sent only for models that stream readable reasoning. A model round's fragments precede that round's `agent.run.assistant.message`, whose `reasoning` holds the whole text. Peen stores the frame before it sends it, gives it a `metadata.sequence`, and sends it to every socket that is not filtered and to every socket filtered to its session. While the run runs, `GET /api/v1/session/feed` replays it with the same `id`, `timestamp`, and data. When the run ends as completed, failed, or cancelled, Peen deletes it, because the run's `agent.run.assistant.message` frames hold the finished reasoning. Its `metadata` carries `sessionId` and `sequence` but never `requestId`.
  */
 export interface AgentRunThinkingDelta {
   /**

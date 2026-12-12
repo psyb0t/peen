@@ -2,6 +2,24 @@
 
 All notable Peen changes per release. Versions follow [semver](https://semver.org). Peen release history starts at v0.1.0. Entries below that document the Servicepack baseline Peen was created from.
 
+## v0.56.0 (2026-12-12)
+
+Stops `peen.db` and `workflows.db` from growing without limit. Peen now stores much less per turn and per execution step, deletes a turn's streamed frames when the turn ends, removes the steps and workflow history of executions that ended more than 30 days ago, and returns freed pages to the filesystem. Existing data shrinks during the first retention passes after the upgrade. To shrink an existing file at once, start Peen once with `PEEN_VACUUM_ON_START=true` and about twice the file's size in free disk. Set `PEEN_EXECUTION_RETENTION=0` before upgrading to keep every execution's steps.
+
+- Breaking: deletes a turn's stored `content_block_start`, `content_block_delta` and `content_block_stop` frames when the turn ends, because the turn's messages hold the finished reply. The feed sequences of a session now skip the deleted frames, so a client must not wait for a missing sequence. When `hasMore` is false, a client sets its cursor to `nextCursor`, which is now the feed's head. A client that connects while a turn runs still replays that turn's frames.
+- Breaking: deletes a child agent run's `agent.run.text.delta` and `agent.run.thinking.delta` events when the run completes, fails or is cancelled, because its `agent.run.assistant.message` events and transcript hold the finished reply. [`GET /session/agents/{agentRunId}/events`](https://psyb0t.github.io/peen/api/list-session-agent-run-events/) skips the deleted sequences and ends its last page at the run's last sequence. A run's `eventCount` still counts the deleted events, so an ended run can list fewer events than `eventCount`.
+- Breaking: removes the steps, events and workflow history of completed, failed and cancelled executions 30 days after their last write. The `executions` row, its summary and its final context stay, and reading or searching such an execution still works. Set `PEEN_EXECUTION_RETENTION=0` to keep everything. Embedding programs with a file-backed store get the same default through `Options.ExecutionRetention`.
+- Adds `PEEN_EXECUTION_RETENTION` (default `720h`), `PEEN_RETENTION_INTERVAL` (default `1h`) and `PEEN_VACUUM_ON_START` (default `false`).
+- Adds a retention pass that runs every `PEEN_RETENTION_INTERVAL`, the first one 10 minutes after start. It deletes streamed frames that ended turns and child agent runs left behind, prunes old executions, rewrites older rows of ended and paused executions into the smaller stored form, deletes stored content nothing references, and returns free pages with `incremental_vacuum`. Each step is bounded per pass, and a failing step is logged without stopping the others.
+- Adds `PEEN_VACUUM_ON_START=true`, which converts the database files to incremental auto-vacuum with one full `VACUUM` at startup. It blocks writes while it runs and needs up to about twice the file's size in free disk. If the `VACUUM` fails, Peen refuses to start. New database files use incremental auto-vacuum from the start.
+- Adds the `peen_retention_removed_total{kind}` metric.
+- Adds the embedding options `ExecutionRetention`, `RetentionInterval` and `DisableRetention`.
+- Changes how Peen stores conversations, execution steps and activity payloads: every JSON object or array of 512 bytes or more is stored once and shared, so tool definitions, schemas and earlier messages repeated in every step no longer take space each time. Data stored by earlier versions still reads back unchanged.
+- Changes model runs and execution events to use the same shared storage for their response messages and payloads. API responses are unchanged.
+- Fixes `peen exec` printing nothing for a finished turn whose streamed frames were already deleted. It prints the reply from the turn's messages.
+- Fixes `searchExecutions` missing text stored in a shared value that another shared value refers to.
+- Fixes reading an execution whose workflow instance was removed, or whose continue-as-new chain is incomplete, failing instead of returning the stored execution.
+
 ## v0.55.0 (2026-12-11)
 
 Fixes a batch of defects found in a review of every package: a worker socket that could be made to buffer without limit, Docker workers that could never be replaced after one failed stop, turns that ran without their deadline or stayed running after a failure, jobs that outlived their worker, and shutdown closing the database while requests still drained. Before upgrading, move any workspace that sits inside `PEEN_CONFIG_DIR`, and set `PEEN_WORKER_SOCKET_DIR` to an absolute path outside it, because Peen now refuses both.

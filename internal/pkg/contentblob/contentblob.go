@@ -4,12 +4,14 @@
 // A turn's durable state repeats itself: every saved step carries the system
 // prompt, the tool descriptions and the whole message history so far. Kept
 // inline, that state grows with the square of the turn's rounds. Compacted,
-// each long string and each run of array elements is stored once, and every
-// later copy is a 64-character hash, so the state grows only by what is new.
+// each long string, each long object or array, and each run of array elements
+// is stored once, and every later copy is a 64-character hash, so the state
+// grows only by what is new.
 //
-// Array runs are cut where an element's own hash says so, never by position,
-// so an array that only gained elements at its end yields the same runs as
-// before plus a new one. That is what keeps a growing message history cheap.
+// Array runs are cut where an element's own hash says so once the run is long
+// enough to store, never by position, so an array that only gained elements at
+// its end yields the same closed runs as before plus a new tail. That is what
+// keeps a growing message history cheap.
 //
 // Expand(Compact(x)) returns x byte for byte. Callers compare stored JSON with
 // freshly encoded JSON, so a codec that reordered keys or re-escaped text would
@@ -30,14 +32,15 @@ import (
 )
 
 const (
-	// MinBlobBytes is the shortest string literal or array run, in encoded
-	// bytes, that is moved out of a document. A reference costs about 90
-	// bytes, so shorter parts stay inline.
+	// MinBlobBytes is the shortest string literal, object, array or array run,
+	// in compacted encoded bytes, that is moved out of a document. A reference
+	// costs about 90 bytes, so shorter parts stay inline.
 	MinBlobBytes = 512
 
-	// runBoundaryModulus sets the average array run length: a run ends after
-	// an element whose hash's first byte is a multiple of it. Eight references
-	// make a run long enough to be moved out again one level up.
+	// runBoundaryModulus sets how soon a run ends once it holds MinBlobBytes:
+	// after an element whose hash's first byte is a multiple of it. Every
+	// closed run is long enough to be moved out, and so are the references to
+	// those runs one level up.
 	runBoundaryModulus = 8
 
 	// maxRunLevels bounds how many times the runs of an array are folded into
@@ -96,10 +99,12 @@ type Blob struct {
 // find is left out of the map.
 type FetchFunc func(hashes []string) (map[string][]byte, error)
 
-// Compact moves every long string value and every long run of array elements
-// of raw into blobs and returns the compacted document. It returns raw
-// unchanged, with no blobs, when raw is short, is not JSON, has nothing long
-// enough to move, or already contains the marker text.
+// Compact moves every long string, object, array and run of array elements of
+// raw into blobs, innermost first, and returns the compacted document. A value
+// is long when its own compacted bytes, the references to what moved out of it
+// included, reach MinBlobBytes. It returns raw unchanged, with no blobs, when
+// raw is short, is not JSON, has nothing long enough to move, or already
+// contains the marker text.
 func Compact(raw []byte) ([]byte, []Blob) {
 	// A document that already has an envelope's shape is data. It is wrapped
 	// in the literal envelope so Expand returns it as it is instead of
@@ -298,9 +303,9 @@ func (c *compactor) value(start int) ([]byte, int, error) {
 
 		return literal, end + 1, nil
 	case '{':
-		return c.object(start)
+		return c.moveOut(c.object(start))
 	case '[':
-		return c.array(start)
+		return c.moveOut(c.array(start))
 	default:
 		end := primitiveEnd(c.raw, start)
 		if end == start {
@@ -309,6 +314,25 @@ func (c *compactor) value(start int) ([]byte, int, error) {
 
 		return c.raw[start:end], end, nil
 	}
+}
+
+// moveOut stores a compacted object or array as a blob and returns its
+// reference when it is long enough. One that would nest deeper than Expand
+// follows stays inline, so every document Compact writes can be read back.
+func (c *compactor) moveOut(
+	body []byte,
+	end int,
+	err error,
+) ([]byte, int, error) {
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if len(body) < MinBlobBytes || c.layersOf(body) > maxExpandDepth {
+		return body, end, nil
+	}
+
+	return c.reference(body), end, nil
 }
 
 // object copies every byte of an object except its member values, which it
@@ -407,7 +431,9 @@ type arrayElement struct {
 // array compacts each element, then moves long runs of elements out, then
 // runs of those references, level by level, like a tree. A run ends after an
 // element whose hash says so, so every run but the last stays identical when
-// elements are appended, and so does every level above it.
+// elements are appended, and so does every level above it. The last run is
+// moved out too once it is long enough, so what stays inline at the end is
+// under MinBlobBytes.
 func (c *compactor) array(start int) ([]byte, int, error) {
 	elements, closing, end, err := c.arrayElements(start)
 	if err != nil {
@@ -437,41 +463,62 @@ func (c *compactor) array(start int) ([]byte, int, error) {
 	return out.Bytes(), end, nil
 }
 
-// foldRuns replaces each closed run long enough to store with one reference
-// element. The open run at the end stays as it is, because a later append
-// may still extend it.
+// foldRuns replaces each run long enough to store with one reference element,
+// the open run at the end included. A later append only changes that last
+// run, so the runs before it keep their blobs.
 func (c *compactor) foldRuns(elements []arrayElement) ([]arrayElement, bool) {
 	folded := make([]arrayElement, 0, len(elements))
 	changed := false
 	runStart := 0
+	spanLength := 0
 
 	for index, element := range elements {
-		if !runBoundary(element.compacted, index-runStart+1) {
+		if index > runStart {
+			spanLength += len(element.gap)
+		}
+
+		spanLength += len(element.compacted)
+
+		if !runBoundary(element.compacted, index-runStart+1, spanLength) {
 			continue
 		}
 
-		run := elements[runStart : index+1]
+		var folds bool
+
+		folded, folds = c.foldRun(folded, elements[runStart:index+1])
+		changed = changed || folds
 		runStart = index + 1
-
-		span := runSpan(run)
-
-		// A run that would nest deeper than Expand follows stays inline,
-		// so every document Compact writes can be read back.
-		if len(span) < MinBlobBytes || c.layersOf(span) > maxExpandDepth {
-			folded = append(folded, run...)
-
-			continue
-		}
-
-		folded = append(folded, arrayElement{
-			gap: run[0].gap, compacted: c.reference(span),
-		})
-		changed = true
+		spanLength = 0
 	}
 
-	folded = append(folded, elements[runStart:]...)
+	var folds bool
 
-	return folded, changed
+	folded, folds = c.foldRun(folded, elements[runStart:])
+
+	return folded, changed || folds
+}
+
+// foldRun appends run to folded as one reference element when it is long
+// enough to store, and as it is otherwise. It reports whether it stored it.
+func (c *compactor) foldRun(
+	folded []arrayElement,
+	run []arrayElement,
+) ([]arrayElement, bool) {
+	if len(run) == 0 {
+		return folded, false
+	}
+
+	span := runSpan(run)
+
+	// A run that would nest deeper than Expand follows stays inline, so
+	// every document Compact writes can be read back.
+	if len(span) < MinBlobBytes || c.layersOf(span) > maxExpandDepth {
+		return append(folded, run...), false
+	}
+
+	return append(folded, arrayElement{
+		gap: run[0].gap, compacted: c.reference(span),
+	}), true
 }
 
 func (c *compactor) arrayElements(start int) (
@@ -559,11 +606,17 @@ func (c *compactor) reference(data []byte) []byte {
 	return reference
 }
 
-// runBoundary reports whether a run ends after this element: when the
-// element's hash says so, or when the run has reached maxRunElements.
-func runBoundary(element []byte, length int) bool {
+// runBoundary reports whether a run ends after this element: when the run has
+// reached maxRunElements, or when it is long enough to store and the
+// element's hash says so. A run too short to store never ends on a hash, so
+// the short runs a message history starts with merge into runs worth storing.
+func runBoundary(element []byte, length, spanLength int) bool {
 	if length >= maxRunElements {
 		return true
+	}
+
+	if spanLength < MinBlobBytes {
+		return false
 	}
 
 	sum := sha256.Sum256(element)

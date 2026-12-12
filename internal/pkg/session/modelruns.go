@@ -470,6 +470,13 @@ func updateModelRunFinalization(
 ) error {
 	repository := query.ModelRun
 
+	// The run's messages repeat the conversation of every round, so their
+	// long strings are kept once in content_blobs. Readers get them back whole.
+	messagesJSON, err := compactColumn(ctx, query, input.ResponseMessagesJSON)
+	if err != nil {
+		return ctxerrors.Wrap(err, "compact model run response messages")
+	}
+
 	updated, err := repository.WithContext(ctx).
 		Where(
 			repository.ID.Eq(modelRunID),
@@ -481,7 +488,7 @@ func updateModelRunFinalization(
 			repository.ResponseModelID.Value(input.ResponseModelID),
 			repository.ResponseText.Value(input.ResponseText),
 			repository.ResponseThinking.Value(input.ResponseThinking),
-			repository.ResponseMessagesJSON.Value(input.ResponseMessagesJSON),
+			repository.ResponseMessagesJSON.Value(messagesJSON),
 			repository.ResponseInjectionsJSON.Value(
 				input.ResponseInjectionsJSON,
 			),

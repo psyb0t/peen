@@ -48,7 +48,10 @@ func Open(ctx context.Context, cfg Config) (*Handle, error) {
 		return nil, ctxerrors.Wrap(err, "get sqlite sql db")
 	}
 
-	if err := prepareGormDatabase(ctx, database, sqlDB, cfg); err != nil {
+	writes := newBlobWrites(cfg.Clock)
+
+	err = prepareGormDatabase(ctx, database, sqlDB, cfg, writes)
+	if err != nil {
 		return nil, closeAfterOpenFailure(ctx, sqlDB, err)
 	}
 
@@ -72,7 +75,7 @@ func Open(ctx context.Context, cfg Config) (*Handle, error) {
 		return nil, closeAfterOpenFailure(ctx, sqlDB, err)
 	}
 
-	handle := &Handle{GormDB: database, sqlDB: sqlDB}
+	handle := &Handle{GormDB: database, sqlDB: sqlDB, blobWrites: writes}
 	if !cfg.InMemory {
 		if err := handle.openReaders(
 			ctx, databasePath, busyTimeout,
@@ -93,6 +96,7 @@ func prepareGormDatabase(
 	database *gorm.DB,
 	sqlDB *sql.DB,
 	cfg Config,
+	writes *blobWrites,
 ) error {
 	if err := configureSQLite(ctx, sqlDB); err != nil {
 		return err
@@ -102,6 +106,10 @@ func prepareGormDatabase(
 		database, sqlDB, cfg.Metrics, sqliteFileName,
 	); err != nil {
 		return ctxerrors.Wrap(err, "install database metrics")
+	}
+
+	if err := installContentBlobRecording(database, writes); err != nil {
+		return err
 	}
 
 	return installContentBlobExpansion(database)
@@ -285,11 +293,28 @@ func sqliteDSNWithSync(
 ) string {
 	return fmt.Sprintf(
 		//nolint:lll // DSN query parameters are one indivisible connection string.
-		"%s?_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(%s)",
+		"%s?%s_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(%s)",
 		databasePath,
+		newFileAutoVacuumPragma(databasePath),
 		busyTimeoutMilliseconds,
 		synchronous,
 	)
+}
+
+// newFileAutoVacuumPragma asks for incremental auto_vacuum on a file that is
+// still empty. The mode only takes effect before the first table exists, and
+// journal_mode(WAL) writes the file header, so the pragma comes first. Every
+// connection opened with it takes a write lock to store the mode, so a file
+// that already has content, and every reader pool, goes without. A file that
+// predates this setting keeps its mode until ConvertToIncrementalVacuum
+// rebuilds it.
+func newFileAutoVacuumPragma(databasePath string) string {
+	info, err := os.Stat(databasePath)
+	if err != nil || info.Size() != 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("_pragma=auto_vacuum(%d)&", sqliteAutoVacuumIncremental)
 }
 
 // sqliteTableOrder lists the tables in the order their create migrations run,

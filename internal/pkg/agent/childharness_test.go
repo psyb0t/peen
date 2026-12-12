@@ -402,12 +402,15 @@ func TestLaunchAgentChildRunIsFullyReplayable(t *testing.T) {
 
 	assert.Contains(t, streamTypes, EventTypeAgentRunToolUse)
 	assert.Contains(t, streamTypes, EventTypeAgentRunToolResult)
-	assert.Equal(
-		t,
-		int64(len(page.Items)),
-		stored.EventCount,
-		"the stored event count must match the durable stream",
-	)
+	// The streamed fragments are deleted when the run ends, so the stream is
+	// shorter than the count of events the run ever stored, and its last page
+	// still ends at the run's last sequence.
+	assert.NotContains(t, streamTypes, EventTypeAgentRunTextDelta)
+	assert.NotContains(t, streamTypes, EventTypeAgentRunThinkingDelta)
+	assert.Contains(t, streamTypes, EventTypeAgentRunAssistantMessage)
+	assert.Less(t, int64(len(page.Items)), stored.EventCount)
+	assert.False(t, page.HasMore)
+	assert.Equal(t, stored.EventCount, page.NextCursor)
 }
 
 // A child runs host tools, so it runs the same mechanical tool hooks the root

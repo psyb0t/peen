@@ -86,7 +86,7 @@ func TestFeedSequenceContiguousAcrossMixedWriters(t *testing.T) {
 
 	_, err := store.AppendAgentRunEvent(t.Context(), fixture.sessionID,
 		run.ID, AgentRunEventInput{
-			EventType: "agent.run.text.delta", PayloadJSON: `{"text":"a"}`,
+			EventType: "agent.run.provider.retry", PayloadJSON: `{"text":"a"}`,
 		})
 	require.NoError(t, err)
 
@@ -102,12 +102,12 @@ func TestFeedSequenceContiguousAcrossMixedWriters(t *testing.T) {
 				Events: []AgentRunEventInput{
 					{
 						ID:          uuid.New(),
-						EventType:   "agent.run.text.delta",
+						EventType:   "agent.run.provider.retry",
 						PayloadJSON: `{"text":"b"}`,
 					},
 					{
 						ID:          uuid.New(),
-						EventType:   "agent.run.text.delta",
+						EventType:   "agent.run.provider.retry",
 						PayloadJSON: `{"text":"c"}`,
 					},
 				},

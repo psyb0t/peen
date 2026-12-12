@@ -477,6 +477,8 @@ func testConfig(t *testing.T) Config {
 		MaxEventSummaryBytes:      4096,
 		MaxEventDataBytes:         65536,
 		MaxEventWakesPerHour:      60,
+		ExecutionRetention:        720 * time.Hour,
+		RetentionInterval:         time.Hour,
 
 		// No test reads the machine's DOCKER_HOST or its real Docker socket.
 		dockerEnv: &dockerEnvironment{

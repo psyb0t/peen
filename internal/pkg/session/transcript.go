@@ -735,12 +735,11 @@ func (s *Store) buildEventRows(
 	return events, nil
 }
 
-func (s *Store) finishTurn(
-	ctx context.Context,
+// finishTurnAssignments lists the columns a finished turn writes.
+func (s *Store) finishTurnAssignments(
 	tx *repositories.Query,
-	lease Lease,
 	input FinalizeTurnInput,
-) error {
+) []field.AssignExpr {
 	turn := tx.Turn
 
 	assignments := []field.AssignExpr{
@@ -764,13 +763,24 @@ func (s *Store) finishTurn(
 		)
 	}
 
+	return assignments
+}
+
+func (s *Store) finishTurn(
+	ctx context.Context,
+	tx *repositories.Query,
+	lease Lease,
+	input FinalizeTurnInput,
+) error {
+	turn := tx.Turn
+
 	result, err := turn.WithContext(ctx).
 		Where(
 			turn.ID.Eq(lease.TurnID),
 			turn.SessionID.Eq(lease.SessionID),
 			turn.State.Eq(string(models.TurnStateRunning)),
 		).
-		UpdateSimple(assignments...)
+		UpdateSimple(s.finishTurnAssignments(tx, input)...)
 	if err != nil {
 		return ctxerrors.Wrap(err, "finish turn")
 	}
@@ -781,6 +791,10 @@ func (s *Store) finishTurn(
 			"turn is no longer running",
 		)
 	}
+
+	// Every path that ends a turn through finishTurn, FinalizeTurn and an
+	// execution's finish alike, deletes the turn's streamed frames.
+	recordEndedTurn(ctx, lease.SessionID, lease.TurnID)
 
 	if err := s.observeTurnFinished(ctx, tx, lease, input.State); err != nil {
 		return err

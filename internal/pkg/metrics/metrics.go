@@ -125,6 +125,7 @@ type Metrics struct {
 	activity activityCollectors
 
 	observationDrops *prometheus.CounterVec
+	retentionRemoved *prometheus.CounterVec
 
 	sink      atomic.Pointer[Sink]
 	summaries atomic.Pointer[SummaryReader]
@@ -616,6 +617,7 @@ func newMetrics(registry *prometheus.Registry) *Metrics {
 		},
 		[]string{labelService, labelReason},
 	)
+	instance.retentionRemoved = newRetentionRemoved()
 	instance.activity = newActivityCollectors()
 
 	instance.collectors = []prometheus.Collector{
@@ -644,6 +646,7 @@ func newMetrics(registry *prometheus.Registry) *Metrics {
 		instance.eventDrops,
 		instance.modelRetries,
 		instance.observationDrops,
+		instance.retentionRemoved,
 	}
 	instance.collectors = append(
 		instance.collectors,

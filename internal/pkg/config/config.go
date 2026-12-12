@@ -349,6 +349,17 @@ type Config struct {
 	MetricsRetention time.Duration `default:"168h" env:"PEEN_METRICS_RETENTION"` //nolint:lll // Immutable env tag.
 	APIToken         string        `env:"PEEN_API_TOKEN"`
 
+	// ExecutionRetention is how long a terminal execution keeps its steps and
+	// workflow history. Zero keeps them forever, and a negative value stops
+	// startup. The setting is the controller's, never a worker's.
+	ExecutionRetention time.Duration `default:"720h" env:"PEEN_EXECUTION_RETENTION"` //nolint:lll // Immutable env tag.
+	// RetentionInterval is the time between retention passes. It must be
+	// positive.
+	RetentionInterval time.Duration `default:"1h" env:"PEEN_RETENTION_INTERVAL"` //nolint:lll // Immutable env tag.
+	// VacuumOnStart converts the database files to incremental auto vacuum
+	// with one full VACUUM before the controller serves.
+	VacuumOnStart bool `default:"false" env:"PEEN_VACUUM_ON_START"` //nolint:lll // Immutable env tag.
+
 	Cron                 bool   `default:"false" env:"PEEN_CRON"`
 	Telegram             bool   `default:"false" env:"PEEN_TELEGRAM"`
 	TelegramToken        string `env:"PEEN_TELEGRAM_TOKEN"`
@@ -465,6 +476,10 @@ func (c Config) Validate() error {
 	}
 
 	if err := c.validateFileAPILimit(); err != nil {
+		return err
+	}
+
+	if err := c.validateRetention(); err != nil {
 		return err
 	}
 
@@ -709,6 +724,26 @@ func (c Config) validateMetricsListener() error {
 		return ctxerrors.Wrap(
 			ErrInvalidConfig,
 			"PEEN_METRICS_RETENTION must not be negative",
+		)
+	}
+
+	return nil
+}
+
+// validateRetention refuses a negative execution retention and an interval
+// that is not positive, which would stop the retention runner from starting.
+func (c Config) validateRetention() error {
+	if c.ExecutionRetention < 0 {
+		return ctxerrors.Wrap(
+			ErrInvalidConfig,
+			"PEEN_EXECUTION_RETENTION must not be negative",
+		)
+	}
+
+	if c.RetentionInterval <= 0 {
+		return ctxerrors.Wrap(
+			ErrInvalidConfig,
+			"PEEN_RETENTION_INTERVAL must be positive",
 		)
 	}
 

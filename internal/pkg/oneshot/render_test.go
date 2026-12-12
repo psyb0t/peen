@@ -217,6 +217,91 @@ func TestTextRendererKeepsExistingNewlines(t *testing.T) {
 	assert.Equal(t, "turn cancelled\n", stderr.String())
 }
 
+// A turn's streamed frames are deleted when it ends, so a run that never saw
+// them reads the reply from the completed frame.
+func TestTextRendererFallsBackToTheCompletedText(t *testing.T) {
+	t.Parallel()
+
+	const completed = `{"model":"example/model","text":"final reply"}`
+
+	testCases := []struct {
+		name       string
+		frames     []controlclient.TurnFrame
+		wantStdout string
+	}{
+		{
+			name: "no streamed reply",
+			frames: []controlclient.TurnFrame{{
+				Type: agent.EventTypeTurnCompleted,
+				Data: json.RawMessage(completed),
+			}},
+			wantStdout: "final reply\n",
+		},
+		{
+			name: "streamed reply is not repeated",
+			frames: []controlclient.TurnFrame{
+				{
+					Type: frameTypeContentBlockDelta,
+					Data: json.RawMessage(
+						`{"delta":{"type":"text_delta","text":"final reply"}}`,
+					),
+				},
+				{
+					Type: agent.EventTypeTurnCompleted,
+					Data: json.RawMessage(completed),
+				},
+			},
+			wantStdout: "final reply\n",
+		},
+		{
+			name: "structured output is not printed as text",
+			frames: []controlclient.TurnFrame{{
+				Type: agent.EventTypeTurnCompleted,
+				Data: json.RawMessage(
+					`{"model":"example/model","text":"x","output":{"a":1}}`,
+				),
+			}},
+			wantStdout: "",
+		},
+		{
+			name: "empty completed text prints nothing",
+			frames: []controlclient.TurnFrame{{
+				Type: agent.EventTypeTurnCompleted,
+				Data: json.RawMessage(`{"model":"example/model","text":""}`),
+			}},
+			wantStdout: "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+			output := newRenderer(OutputFormatText, stdout, stderr)
+
+			for _, frame := range tc.frames {
+				require.NoError(t, output.render(frame))
+			}
+
+			require.NoError(t, output.finish())
+			assert.Equal(t, tc.wantStdout, stdout.String())
+			assert.Empty(t, stderr.String())
+		})
+	}
+}
+
+func TestTextRendererRejectsAMalformedCompletedFrame(t *testing.T) {
+	t.Parallel()
+
+	output := newRenderer(OutputFormatText, &bytes.Buffer{}, &bytes.Buffer{})
+	err := output.render(controlclient.TurnFrame{
+		Type: agent.EventTypeTurnCompleted,
+		Data: json.RawMessage(`{"model":`),
+	})
+	require.Error(t, err)
+}
+
 func TestParseOutputFormat(t *testing.T) {
 	t.Parallel()
 

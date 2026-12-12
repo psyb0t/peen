@@ -959,7 +959,7 @@ type AgentRun struct {
 	// EndedAt When the run ended, in RFC 3339 format. Absent while it is `running`.
 	EndedAt *time.Time `json:"endedAt,omitempty"`
 
-	// EventCount How many events the run has stored, which is also the `sequence` of its latest event.
+	// EventCount How many events the run has stored, which is also the `sequence` of its latest event. It counts the streamed `agent.run.text.delta` and `agent.run.thinking.delta` events Peen deleted when the run ended, so an ended run can list fewer events than this.
 	EventCount int64 `json:"eventCount"`
 
 	// FailureClassification Why the run did not complete: `agentRun` when it failed, `cancelled` when it was stopped, or `interrupted` when a restart cut it off. Empty for a run that is running or completed.
@@ -1151,7 +1151,7 @@ type AgentRunEvent struct {
 	// Payload Child step data. Queued, delivered and undelivered message events carry `message` and an optional `acceptanceId` UUID linking the same accepted message. Question and answer events carry an optional `callId` linking the `ask` tool call. Older stored events omit these IDs. Absent when the event has no data.
 	Payload *map[string]interface{} `json:"payload,omitempty"`
 
-	// Sequence The event's position in this run's own event stream, starting at 1. It is separate from the session feed sequence.
+	// Sequence The event's position in this run's own event stream, starting at 1. It is separate from the session feed sequence. Consecutive while the run runs. An ended run no longer has its streamed `agent.run.text.delta` and `agent.run.thinking.delta` events, so a page can skip the sequences those events held.
 	Sequence int64 `json:"sequence"`
 
 	// Type The event type: `agent.run.started`, `agent.run.text.delta`, `agent.run.thinking.delta`, `agent.run.tool.use`, `agent.run.tool.result`, `agent.run.assistant.message`, `agent.run.message.injected`, `agent.run.message.queued`, `agent.run.message.delivered`, `agent.run.message.undelivered`, `agent.run.question`, `agent.run.answer`, `agent.run.provider.retry`, or one of the terminal types `agent.run.completed`, `agent.run.failed`, and `agent.run.cancelled`.
@@ -1169,7 +1169,7 @@ type AgentRunEventPage struct {
 	// HasMore True when more events already exist after this page. False does not mean the run has ended; check `state`.
 	HasMore bool `json:"hasMore"`
 
-	// NextCursor Pass this back as `cursor` to continue after this page. It is the `sequence` of the last event returned, or the `cursor` you sent when the page is empty.
+	// NextCursor Pass this back as `cursor` to continue after this page. When `hasMore` is true it is the `sequence` of the last event returned. On the last page it is the run's last sequence, which can be past the last event returned when the streamed events at the end of an ended run were deleted, or the `cursor` you sent when that is at or past the run's last sequence.
 	NextCursor int64 `json:"nextCursor"`
 
 	// State The run's stored state when the page was read, with the same values as `AgentRun.state`. A run waiting on a question reports `running`.
@@ -1548,7 +1548,7 @@ type FeedFrame struct {
 	// RequestId The request ID of the turn that produced a root protocol event. Null for child agent steps and notices.
 	RequestId *openapi_types.UUID `json:"requestId"`
 
-	// Sequence Position in the session feed. Consecutive across all frame kinds, starting at 1.
+	// Sequence Position in the session feed, starting at 1. Consecutive across all frame kinds while a turn runs. Ended turns no longer have their streamed `content_block_*` frames, and ended child agent runs no longer have their streamed `agent.run.text.delta` and `agent.run.thinking.delta` frames, so a page can skip the sequences those frames held.
 	Sequence int64 `json:"sequence"`
 
 	// SessionId The session the frame belongs to.
@@ -1572,7 +1572,7 @@ type FeedPage struct {
 	// Limit The page size this response used: the requested `limit`, or 100 when none was sent.
 	Limit int32 `json:"limit"`
 
-	// NextCursor Pass back as `cursor` to continue. It is the sequence of the last frame in `items`, or the `cursor` sent when the page is empty.
+	// NextCursor Pass back as `cursor` to continue. When `hasMore` is true it is the sequence of the last frame in `items`. On the last page it is `head`, which can be past the last frame when the frames at the end of the feed were deleted, or the `cursor` sent when that is at or past `head`.
 	NextCursor int64 `json:"nextCursor"`
 }
 

@@ -366,7 +366,7 @@ export interface paths {
 		 * List stored protocol events
 		 * @description Lists the protocol events Peen stored while it ran the session's turns, such as `tool.use`, ordered by their per-session `sequence`. `order` is `asc` (oldest first, the default) or `desc`. Page with `limit` and `offset`.
 		 *
-		 *     These are records of what happened, not a queue: listing never consumes or changes them. The WebSocket protocol event types table lists every `type`. To replay exactly what a live client saw, including child agent steps and notices, use `GET /session/feed` instead.
+		 *     These are records of what happened, not a queue: listing never consumes or changes them. The WebSocket protocol event types table lists every `type`. Once a turn ends, Peen deletes its streamed `content_block_start`, `content_block_delta`, and `content_block_stop` events, because the stored messages hold the finished reply, so only a running turn lists them. To replay what a live client saw, including child agent steps and notices, use `GET /session/feed` instead.
 		 *
 		 *     Returns 404 `SESSION_NOT_FOUND` when the session does not exist, and 400 for a malformed `X-Session-ID` or an out-of-range `limit`, `offset`, or `order`.
 		 */
@@ -390,7 +390,9 @@ export interface paths {
 		 * Replay a session's live feed from a sequence
 		 * @description Returns the session's sequenced live frames with a sequence greater than `cursor`, oldest first. The feed merges three kinds of frame: root protocol events, child agent run steps (`agent.run.*`), and notices (`notice.created`). Each item has the same `type`, `data`, and `sequence` its live WebSocket frame carried, and `id` is the stored record's ID, so a client that reconnects passes the last sequence it applied as `cursor` and continues without a gap or a duplicate.
 		 *
-		 *     Continue with `nextCursor` while `hasMore` is true. A cursor at or past the head returns an empty page with `nextCursor` equal to the `cursor` sent. `message.completed` and `message.failed` never appear here, because they are unsequenced acknowledgements of one request.
+		 *     Continue with `nextCursor` while `hasMore` is true. On the last page, `hasMore` is false and `nextCursor` is the head, so a client that stores it as its position has nothing left to ask for. A cursor at or past the head returns an empty page with `nextCursor` equal to the `cursor` sent. `message.completed` and `message.failed` never appear here, because they are unsequenced acknowledgements of one request.
+		 *
+		 *     While a turn runs, its streamed `content_block_start`, `content_block_delta`, and `content_block_stop` frames are in the feed, so a client that connects mid-turn rebuilds the live reply. When the turn ends, Peen deletes them, because the stored messages hold the finished reply: read it from `GET /messages` or from the `text` of `turn.completed`. Child agent runs work the same way: while a run runs, its streamed `agent.run.text.delta` and `agent.run.thinking.delta` frames are in the feed, and when it ends as completed, failed, or cancelled Peen deletes them, because the run's `agent.run.assistant.message` frames and transcript hold the finished reply. Every other frame stays. The sequences of deleted frames are never reused, so the sequences in `items` increase but are not always consecutive. Do not wait for a missing sequence, and continue from `nextCursor`. Turns and child runs that ended before v0.56.0 can keep their streamed frames until Peen removes them in the background.
 		 *
 		 *     Returns 404 `SESSION_NOT_FOUND` when the session does not exist, and 400 for a malformed `X-Session-ID`, a negative `cursor`, or a `limit` outside 1 to 200.
 		 */
@@ -777,6 +779,8 @@ export interface paths {
 		 * @description Returns one child agent run's stored events in order, read from the database, so the answer is complete even after a restart. These are the same `agent.run.*` steps connected WebSocket clients receive live, such as `agent.run.started`, `agent.run.text.delta`, `agent.run.tool.use`, `agent.run.tool.result`, `agent.run.question`, and the terminal `agent.run.completed`, `agent.run.failed`, or `agent.run.cancelled`. They are not part of `GET /session/events`, which lists only root-turn events.
 		 *
 		 *     Each run numbers its events from 1. To follow a run, start with `cursor=0`, then pass each page's `nextCursor` back as `cursor`. Poll again while `hasMore` is true or the run's `state` is still `running`.
+		 *
+		 *     While a run is `running`, its streamed `agent.run.text.delta` and `agent.run.thinking.delta` events are stored, so a client that connects mid-run rebuilds the reply so far. When the run ends as `completed`, `failed`, or `cancelled`, Peen deletes them, because the run's `agent.run.assistant.message` events and its own transcript hold the finished reply: read it from `GET /session/agents/{agentRunId}/messages` or from `responseText` on the run. Every other event stays. The sequences of deleted events are never reused, so the `sequence` values in `events` increase but are not always consecutive. Do not wait for a missing sequence, and continue from `nextCursor`. On the last page, `hasMore` is false and `nextCursor` is the run's last sequence, which can be past the last event returned when the events at the end of the run were deleted. An `interrupted` run keeps its streamed events, because it can resume. Runs that ended before v0.56.0 can keep their streamed events until Peen removes them in the background.
 		 *
 		 *     - Select the session with the `X-Session-ID` header.
 		 *     - Returns `404` with code `SESSION_NOT_FOUND` when the session does not exist, `404` with code `NOT_FOUND` (`agent run not found`) when the run does not belong to it, and `400` with code `VALIDATION_FAILED` for an out-of-range `cursor` or `limit`.
@@ -1748,7 +1752,7 @@ export interface components {
 		FeedFrame: {
 			/**
 			 * Format: int64
-			 * @description Position in the session feed. Consecutive across all frame kinds, starting at 1.
+			 * @description Position in the session feed, starting at 1. Consecutive across all frame kinds while a turn runs. Ended turns no longer have their streamed `content_block_*` frames, and ended child agent runs no longer have their streamed `agent.run.text.delta` and `agent.run.thinking.delta` frames, so a page can skip the sequences those frames held.
 			 */
 			sequence: number;
 			/**
@@ -1787,7 +1791,7 @@ export interface components {
 			limit: number;
 			/**
 			 * Format: int64
-			 * @description Pass back as `cursor` to continue. It is the sequence of the last frame in `items`, or the `cursor` sent when the page is empty.
+			 * @description Pass back as `cursor` to continue. When `hasMore` is true it is the sequence of the last frame in `items`. On the last page it is `head`, which can be past the last frame when the frames at the end of the feed were deleted, or the `cursor` sent when that is at or past `head`.
 			 */
 			nextCursor: number;
 			/** @description True when more frames follow this page. */
@@ -2489,7 +2493,7 @@ export interface components {
 			systemPrompt: string;
 			/**
 			 * Format: int64
-			 * @description How many events the run has stored, which is also the `sequence` of its latest event.
+			 * @description How many events the run has stored, which is also the `sequence` of its latest event. It counts the streamed `agent.run.text.delta` and `agent.run.thinking.delta` events Peen deleted when the run ended, so an ended run can list fewer events than this.
 			 */
 			eventCount: number;
 			/** @description True once a cancellation was requested for the run, through `POST /session/agents/{agentRunId}/cancel`, the `stopAgent` tool, or the control surface. */
@@ -2559,7 +2563,7 @@ export interface components {
 		AgentRunEvent: {
 			/**
 			 * Format: int64
-			 * @description The event's position in this run's own event stream, starting at 1. It is separate from the session feed sequence.
+			 * @description The event's position in this run's own event stream, starting at 1. It is separate from the session feed sequence. Consecutive while the run runs. An ended run no longer has its streamed `agent.run.text.delta` and `agent.run.thinking.delta` events, so a page can skip the sequences those events held.
 			 */
 			sequence: number;
 			/** @description The event type: `agent.run.started`, `agent.run.text.delta`, `agent.run.thinking.delta`, `agent.run.tool.use`, `agent.run.tool.result`, `agent.run.assistant.message`, `agent.run.message.injected`, `agent.run.message.queued`, `agent.run.message.delivered`, `agent.run.message.undelivered`, `agent.run.question`, `agent.run.answer`, `agent.run.provider.retry`, or one of the terminal types `agent.run.completed`, `agent.run.failed`, and `agent.run.cancelled`. */
@@ -2590,7 +2594,7 @@ export interface components {
 			events: components["schemas"]["AgentRunEvent"][];
 			/**
 			 * Format: int64
-			 * @description Pass this back as `cursor` to continue after this page. It is the `sequence` of the last event returned, or the `cursor` you sent when the page is empty.
+			 * @description Pass this back as `cursor` to continue after this page. When `hasMore` is true it is the `sequence` of the last event returned. On the last page it is the run's last sequence, which can be past the last event returned when the streamed events at the end of an ended run were deleted, or the `cursor` you sent when that is at or past the run's last sequence.
 			 */
 			nextCursor: number;
 			/** @description True when more events already exist after this page. False does not mean the run has ended; check `state`. */

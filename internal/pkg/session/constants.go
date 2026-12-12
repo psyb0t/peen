@@ -30,8 +30,48 @@ const (
 	EventTypeAgentRunMessageDelivered   = "agent.run.message.delivered"
 	EventTypeAgentRunMessageUndelivered = "agent.run.message.undelivered"
 
+	// EventTypeAgentRunTextDelta and EventTypeAgentRunThinkingDelta are the
+	// fragments a running child streams so a client that reconnects mid-run
+	// can replay them. A child that ended keeps its final text in its
+	// assistant message events and its messages, so these rows are deleted
+	// when it ends.
+	EventTypeAgentRunTextDelta     = "agent.run.text.delta"
+	EventTypeAgentRunThinkingDelta = "agent.run.thinking.delta"
+
 	eventTypeToolUse    = "tool.use"
 	eventTypeToolResult = "tool.result"
+
+	// The streamed model frames a running turn stores so a client that
+	// reconnects mid-turn can replay them. A turn that ended keeps its final
+	// text in its messages, so these rows are deleted when it ends.
+	eventTypeContentBlockStart = "content_block_start"
+	eventTypeContentBlockDelta = "content_block_delta"
+	eventTypeContentBlockStop  = "content_block_stop"
+
+	// streamedEventRowsPerBatch bounds how many rows one delete transaction
+	// removes. Each row sits in the table and its six indexes, so a batch this
+	// size holds the single writer connection for a few milliseconds, where
+	// one delete of a turn's hundreds of thousands of rows would hold it for
+	// seconds.
+	streamedEventRowsPerBatch = 1000
+
+	// streamedEventInlineRows bounds how many rows ending a turn deletes
+	// before it returns, so the caller never waits on a huge turn. What is
+	// left is removed by PruneEndedTurnDeltas.
+	streamedEventInlineRows = 20 * streamedEventRowsPerBatch
+
+	// endedTurnPruneTurnsPerPage is how many ended turns one prune read
+	// loads.
+	endedTurnPruneTurnsPerPage = 100
+
+	// endedAgentRunPruneRunsPerPage is how many ended child runs one prune
+	// read loads.
+	endedAgentRunPruneRunsPerPage = 100
+
+	// endedTurnPruneMaxPages bounds how many pages of ended turns one prune
+	// call examines, so a call that finds nothing still returns quickly. The
+	// next call continues where it stopped.
+	endedTurnPruneMaxPages = 10
 
 	// reasonStaleCompactionHead is the log reason for a compaction left out
 	// of the session chain because a later compaction replaced its head.

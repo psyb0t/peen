@@ -16,6 +16,7 @@ Importers outside tests:
 - `internal/pkg/session` and `internal/pkg/worker/supervisor` record the controller-only facts: turns, child agents, compactions and worker lifecycles.
 - `internal/pkg/worker/run` creates the worker's own `Metrics` and a `Reporter` whose sink sends reports to the controller. `internal/pkg/worker/protocol` carries the reports and queries, and on the controller side binds a `WorkerIngest` to each authenticated connection (`listener.go`, `controller.go`).
 - `internal/pkg/metricsstore` implements `Sink` and `SummaryReader`.
+- `internal/pkg/retention` counts what its runner removed or rewrote with `RetentionRemoved`.
 - `pkg/peen/telemetry.go` registers a `Metrics` as a collector in an embedding program's registerer.
 
 It imports no other Peen package. It uses `prometheus/client_golang`, `prometheus/common/expfmt`, `ctxscope`, `ctxerrors` and `google/uuid`.
@@ -68,6 +69,7 @@ All names start with `peen_`, and most carry a constant `service="peen"` label.
 | `agent` | `tool_calls_total`, `tool_call_duration_seconds`, `tool_call_errors_total`, `jobs_total`, `job_duration_seconds`, `job_errors_total`, `jobs_active`, `job_output_dropped_lines_total`, `turns_started_total`, `turns_total`, `turn_duration_seconds`, `agent_runs_started_total`, `agent_runs_total`, `agent_run_duration_seconds`, `compactions_total`, `compaction_tokens_total`, `hook_runs_total`, `hook_run_duration_seconds` |
 | `events` | `dropped_total` |
 | `worker` | `starts_total`, `start_duration_seconds`, `exits_total`, `active` |
+| `retention` | `removed_total` |
 | `metrics` | `observations_dropped_total` |
 
 Turn, child agent, hook and worker start histograms use 14 buckets doubling from one second. The others use the client library's defaults.
@@ -77,6 +79,7 @@ Turn, child agent, hook and worker start histograms use 14 buckets doubling from
 - `Metrics`, `New`, `Registry`, `Handler`, `Describe`, `Collect`.
 - `Observation`, `ObservationKind` and the `Kind*` constants, `ModelRequest`.
 - `Record(observation)`: the one entry that counts and forwards. `Sink` and `SetSink`.
+- `RetentionRemoved` and the `RetentionKind*` constants: `peen_retention_removed_total{kind}`, counted from the retention runner's results. The kind label is `turnDelta`, `execution`, `workflowExecution`, `activity`, `event`, `recompactedRow`, `contentBlob`, or `vacuumPage`, and any other value counts as `other`. It does not go through `Observation`, so it is never stored in `metrics.db`.
 - `HTTPStarted`, `HTTPCompleted`, `DatabaseCompleted`, `DatabasePool`, `ModelCompleted`, `ToolCompleted`, `HookCompleted`, `JobStarted`, `JobCompleted`, `JobOutputDropped`, `EventDropped`, `ObservationsDropped`.
 - `OutcomeSuccess`, `OutcomeError`, `OutcomeCancelled`, and the `DropReason*` constants.
 - `WatchFiles`, `WatchWebSocketClients`, `WatchQueuedMessages`.
@@ -93,6 +96,7 @@ Turn, child agent, hook and worker start histograms use 14 buckets doubling from
 | File | What is in it |
 | --- | --- |
 | `metrics.go` | Label and subsystem names, `Metrics`, `New`, the recording helpers, `Record`, `SetSink`, collector construction, build identity, `boundedTable`. |
+| `retention.go` | The retention counter, its kind constants, and `RetentionRemoved`. |
 | `activity.go` | The turn, child agent, compaction, hook and worker collectors, `apply` and its helpers, and the `Watch*` gauges. |
 | `observation.go` | `ObservationKind`, `Observation`, `ModelRequest`, `Sink`, and reading identifiers from the context scope. |
 | `ingest.go` | `WorkerReport`, `labelGuard`, `WorkerIngest`, `Ingest`, `Close`, and sanitizing. |

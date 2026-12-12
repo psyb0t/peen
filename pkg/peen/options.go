@@ -134,7 +134,7 @@ func (o Options) validateBounds() error {
 
 	durations := []time.Duration{
 		o.ModelRequestTimeout, o.ToolTimeout,
-		o.HookCommandTimeout, o.AskTimeout,
+		o.HookCommandTimeout, o.AskTimeout, o.RetentionInterval,
 	}
 	for _, value := range durations {
 		if value < 0 {

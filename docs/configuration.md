@@ -59,6 +59,9 @@ These values decide where Peen keeps its state and which model handles a task. S
 | `PEEN_API_TOKEN` | empty | Bearer token. Empty turns authentication off. |
 | `PEEN_METRICS_LISTEN_ADDRESS` | `127.0.0.1:9090` | Separate loopback-only Prometheus listener. See [metrics](#metrics). |
 | `PEEN_METRICS_RETENTION` | `168h` | How long `metrics.db` keeps observations. See [stored observations](#stored-observations). |
+| `PEEN_EXECUTION_RETENTION` | `720h` | How long a completed, failed or cancelled execution keeps its steps, events and workflow history. `0` keeps everything, and a negative value stops startup. See [retention and disk space](#retention-and-disk-space). |
+| `PEEN_RETENTION_INTERVAL` | `1h` | Time between retention passes. It must be positive. See [retention and disk space](#retention-and-disk-space). |
+| `PEEN_VACUUM_ON_START` | `false` | `true` converts existing database files to incremental auto vacuum with one full `VACUUM` before the controller serves. See [one-time conversion](#one-time-conversion-of-an-existing-database). |
 | `PEEN_SYSTEM_AGENT` | `false` | Offers [the system agent](agents.md#the-system-agent), which runs in the `control` agent space. That is host root when the controller can reach a Docker daemon. |
 
 ## Settings the peen command reads
@@ -249,6 +252,26 @@ sqlite3 "$PEEN_STATE_DIR/metrics.db" "
 ```
 
 `PEEN_METRICS_RETENTION` is a Go duration, default `168h`. Peen deletes older rows at startup and every hour. `0` means the default, and a negative value stops startup. The file is disposable: stop Peen, delete `metrics.db`, `metrics.db-wal`, and `metrics.db-shm`, and Peen creates it again. When a build finds a `metrics.db` with a different schema, it logs a warning, moves the file to `metrics.db.stale`, replacing an earlier one, and starts a new file. Agents read their own session's numbers with the [`readMetrics` tool](agents.md#format). Telemetry never fails a turn. If the file cannot be opened, Peen logs a warning and keeps serving `/metrics`, and `peen_metrics_observations_dropped_total` counts observations it could not store. An embedding Go program gets no `metrics.db`.
+
+## Retention and disk space
+
+Every saved step of a turn carries the turn context, so `peen.db` and `workflows.db` grow with use. The controller runs one retention runner that keeps them bounded. It starts with the controller, runs its first pass after 10 minutes, or after one `PEEN_RETENTION_INTERVAL` when that is shorter, and then runs a pass every interval. A pass does these steps in order, each in small batches so a writer never waits on it for long, and each limited to about 30 seconds per pass:
+
+1. It deletes the streamed `content_block_start`, `content_block_delta` and `content_block_stop` frames of turns that have ended, and the `agent.run.text.delta` and `agent.run.thinking.delta` events of child agent runs that completed, failed or were cancelled. The turn's messages and the run's `agent.run.assistant.message` events hold the text they add up to. A client that is connected or reconnects during a turn or run still gets them.
+2. It prunes executions. For every completed, failed or cancelled execution whose last write is older than `PEEN_EXECUTION_RETENTION`, it removes the execution's workflow history from `workflows.db` and deletes its activity and event rows from `peen.db`. The `executions` row stays with its task, state, summary and final context, so the execution is still listed and readable, with no steps and no events. Paused and running executions are never pruned, and neither is a step a delivered inbox message points at. `0` skips this step and keeps every execution's steps and workflow history.
+3. It rewrites older rows into the current compact form, about 200 rows per column per call and for at most 30 seconds. The rows read back byte for byte as before and take less space. It rewrites the rows of completed, failed, cancelled and paused executions, and never those of an execution that is running, queued or reconciling. A paused execution can be resumed at any moment, so a row is replaced only while it still holds the text that was read and its execution is still paused or ended, and a row a resume wrote first is left as it is.
+4. It deletes content blobs that nothing references. It runs only after step 3 has gone through every row, and not before 10 minutes after the controller started, so a blob a running turn is about to reference is never taken. A pass before then logs nothing and tries again at the next one.
+5. It returns free pages to the file system with `incremental_vacuum`, up to 2000 pages per call, on `peen.db` and `workflows.db`.
+
+A step that fails is logged as `retention step failed` with the step name and error, and the next step still runs. Each pass logs one `retention pass` line with the counts and its duration. The runner stops when the controller stops and starts no pass afterwards.
+
+`/metrics` counts what the runner removed or rewrote in `peen_retention_removed_total`, with the label `kind` set to `turnDelta`, `execution`, `workflowExecution`, `activity`, `event`, `recompactedRow`, `contentBlob` or `vacuumPage`. `peen_database_file_bytes{file}` reports the size of each database file with its write-ahead log, so a pass shows as a drop in `sessions` and `workflows`. An [embedding program](embedding-options.md#retention) runs the same runner for a file-backed store.
+
+The first pass on a large database does the most work. Expect the file sizes to fall over several passes, because each pass is bounded. The file shrinks only when the database uses incremental auto vacuum, which every file this release creates does. Older files keep their free pages until [converted](#one-time-conversion-of-an-existing-database).
+
+### One-time conversion of an existing database
+
+A file created before this release keeps free pages inside the file after a prune. `PEEN_VACUUM_ON_START=true` converts `peen.db`, `workflows.db` and `metrics.db` to incremental auto vacuum with one full `VACUUM` each before the controller serves, and logs each file's size before and after. A `VACUUM` rebuilds the whole file, so it needs free disk space of up to about twice the file's size for the rebuilt copy and the write-ahead log, and it blocks every write to that file while it runs. For a file of several gigabytes plan for minutes of downtime. If a `VACUUM` fails, for example because the disk is full, Peen refuses to start with an error that names the file, and the file is unchanged. A file that is already converted is left alone, so the setting can stay on. Turn it off after the first successful start to save the check.
 
 ## Context and turn limits
 

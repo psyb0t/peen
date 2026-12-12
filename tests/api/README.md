@@ -1,6 +1,6 @@
 # tests/api
 
-This is the API integration suite: 102 tests that drive the production image over REST and WebSocket, with a mocked model provider in place of a real one. It proves that the wiring between the HTTP server, the controller, the session workers, SQLite, the harness, and the tools works in the binary users run. It is not the place for package logic that a unit test can see, for browser behavior (`tests/browser`), for the installer (`tests/installer`), or for anything that needs a live provider (`tests/real`).
+This is the API integration suite: 103 tests that drive the production image over REST and WebSocket, with a mocked model provider in place of a real one. It proves that the wiring between the HTTP server, the controller, the session workers, SQLite, the harness, and the tools works in the binary users run. It is not the place for package logic that a unit test can see, for browser behavior (`tests/browser`), for the installer (`tests/installer`), or for anything that needs a live provider (`tests/real`).
 
 ## Where it sits
 
@@ -71,6 +71,7 @@ To keep a turn open, call `integrationInfra.HoldNextCompletion()` before sending
 | `metrics_test.go`, `readmetrics_test.go` | Worker metrics reaching `/metrics` and `metrics.db`, the private metrics listener, and the `readMetrics` tool. |
 | `openaiapi_test.go` | `/openai/v1`: models, completions, continuation by session, streaming, structured output, and history stored once. |
 | `restart_test.go` | Durable history and a fresh harness after a controller restart, and nested instructions staying unloaded. |
+| `retention_test.go` | A variant controller with a short `PEEN_EXECUTION_RETENTION` and `PEEN_RETENTION_INTERVAL`: after its first pass, legacy streamed frames, step and event rows and workflow rows of finished executions are gone from consistent copies of `peen.db` and `workflows.db`, the file has fewer pages and no free pages, and transcripts, the feed, the execution tools and a new turn still work. The content blob sweep waits 10 minutes after startup, so the package tests cover it. |
 | `scopedrules_test.go` | A path-scoped rule loading after the first matching read, and `PEEN_BLANK_AGENT`. |
 | `sessionfeed_test.go` | Catching up from the feed after a reconnect, feed parameter and auth checks, and `notice.created` live and in the feed. |
 | `skills_test.go` | A skill named at turn start or in a queued message, unknown skills, and how skills are stored. |

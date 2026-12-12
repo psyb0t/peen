@@ -43,6 +43,9 @@ type Store struct {
 
 	idleCallbackMu sync.RWMutex
 	idleCallback   IdleCallbackFunc
+
+	streamPrune         streamPruneState
+	agentRunStreamPrune streamPruneState
 }
 
 // OpenWorkspace returns the one durable session belonging to workspace.

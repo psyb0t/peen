@@ -247,7 +247,7 @@ func nextAgentRunEventSequence(
 ) (int64, error) {
 	event := query.AgentRunEvent
 
-	return nextSequence(func() (int64, error) {
+	next, err := nextSequence(func() (int64, error) {
 		latest, err := event.WithContext(ctx).
 			Where(event.AgentRunID.Eq(agentRunID)).
 			Order(event.Sequence.Desc(), event.ID.Desc()).
@@ -258,6 +258,25 @@ func nextAgentRunEventSequence(
 
 		return latest.Sequence, nil
 	})
+	if err != nil {
+		return 0, err
+	}
+
+	// The newest rows can be streamed fragments that were deleted when the
+	// run ended, so the stored maximum can sit below the sequences already
+	// used. The run counts every event it ever stored, and a sequence is
+	// never reused, because a client's cursor may already be past it.
+	run := query.AgentRun
+
+	stored, err := run.WithContext(ctx).
+		Select(run.EventCount).
+		Where(run.ID.Eq(agentRunID)).
+		First()
+	if err != nil {
+		return 0, ctxerrors.Wrap(err, "query agent run event count")
+	}
+
+	return max(next, stored.EventCount+1), nil
 }
 
 // FinalizeAgentRun writes the terminal response or failure exactly once.
@@ -295,6 +314,10 @@ func (s *Store) FinalizeAgentRun(
 
 	recordObservations()
 
+	if ended, isEnded := endedAgentRunOf(result); isEnded {
+		s.deleteEndedAgentRunStreams(ctx, []endedAgentRun{ended})
+	}
+
 	return result, nil
 }
 
@@ -331,6 +354,7 @@ func (s *Store) finalizeAgentRunInTransaction(
 
 	applyAgentRunFinalization(run, input, now)
 	s.observeAgentRunFinished(ctx, run)
+	recordEndedAgentRun(ctx, run)
 
 	return run, nil
 }
@@ -696,11 +720,21 @@ func (s *Store) ListAgentRunEvents(
 		return nil, ctxerrors.Wrap(err, "probe agent run event continuation")
 	}
 
+	hasMore := len(probe) > 0
+
+	// The streamed fragments of an ended run are deleted, so the sequences of
+	// the last page can end before the run's last sequence. This read saw
+	// every row up to the sequence the run had counted when it started, so
+	// the cursor moves past that gap instead of asking for it again.
+	if !hasMore && run.EventCount > nextCursor {
+		nextCursor = run.EventCount
+	}
+
 	return &AgentRunEventPage{
 		Run:        run,
 		Items:      items,
 		NextCursor: nextCursor,
-		HasMore:    len(probe) > 0,
+		HasMore:    hasMore,
 	}, nil
 }
 

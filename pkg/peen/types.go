@@ -127,6 +127,21 @@ type Options struct {
 	// by itself when the runtime starts. False, the default, pauses it until
 	// a turn resumes it.
 	ResumeAfterCrash bool
+	// ExecutionRetention is how long a completed, failed or cancelled
+	// execution keeps its steps, events and workflow history before the
+	// retention runner removes them. Zero takes 30 days, and a negative value
+	// keeps every execution. It has no effect with InMemoryStore or
+	// DisableRetention.
+	ExecutionRetention time.Duration
+	// RetentionInterval is the time between retention passes, which also
+	// compact old rows, delete unused content blobs and return free pages to
+	// the file system. Zero takes one hour, and a negative value is refused.
+	// The first pass runs after 10 minutes or one interval, whichever is
+	// shorter.
+	RetentionInterval time.Duration
+	// DisableRetention stops New from starting the retention runner. With a
+	// file store the runner starts by default.
+	DisableRetention bool
 	// ModelRequestTimeout bounds each model request, a turn's rounds and a
 	// compaction summary alike. It does not bound a whole turn; set
 	// MessageRequest.Timeout for that. Zero takes the package default.

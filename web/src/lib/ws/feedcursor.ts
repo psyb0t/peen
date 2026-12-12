@@ -194,6 +194,11 @@ export class FeedCursor {
 
 				cursor = page.nextCursor;
 				if (!page.hasMore) {
+					// The server deletes the streamed frames of a turn that ended, so
+					// the last item can sit before the head. The final page's cursor
+					// is the head, and no row between is left to replay.
+					this.lastSequence = Math.max(this.lastSequence, cursor);
+
 					break;
 				}
 			}

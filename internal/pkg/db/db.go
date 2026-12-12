@@ -22,6 +22,9 @@ type Config struct {
 	// ContentBlobs, when set, makes workflow storage compact the payloads it
 	// encodes into this blob store. Peen's runtime always sets it.
 	ContentBlobs contentblob.Store
+	// Clock stamps the blobs the handle writes, so a sweep can tell the
+	// recent ones. It defaults to time.Now and exists for tests.
+	Clock func() time.Time
 }
 
 // Handle owns an open SQLite connection and its GORM database.
@@ -29,6 +32,8 @@ type Handle struct {
 	GormDB *gorm.DB
 	sqlDB  *sql.DB
 	readDB *sql.DB
+	// blobWrites tracks the blobs written through GormDB.
+	blobWrites *blobWrites
 	// Workflows shares the handle's lifetime when runtime assembly opens it.
 	Workflows *WorkflowStorage
 }

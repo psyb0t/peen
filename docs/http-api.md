@@ -22,7 +22,7 @@ Every response carries an `X-Request-ID` header. Operations under `/api/v1/sessi
 
 [Opening a workspace session](https://psyb0t.github.io/peen/api/open-session/) with a different agent space returns 409 AGENT_SPACE_CONFLICT. Use [reconfigure](https://psyb0t.github.io/peen/api/reconfigure-session/) to move the session. [Where it runs](where-it-runs.md) explains agent spaces.
 
-Lists page with `limit` (1 to 200, default 50) and `offset` (default 0), and report `hasMore`. The [feed](https://psyb0t.github.io/peen/api/list-session-feed/), [job output](https://psyb0t.github.io/peen/api/read-session-job-output/), and [child agent events](https://psyb0t.github.io/peen/api/list-session-agent-run-events/) page with a `cursor` and return `nextCursor` instead, so a client that reconnects continues without a gap or a duplicate.
+Lists page with `limit` (1 to 200, default 50) and `offset` (default 0), and report `hasMore`. The [feed](https://psyb0t.github.io/peen/api/list-session-feed/), [job output](https://psyb0t.github.io/peen/api/read-session-job-output/), and [child agent events](https://psyb0t.github.io/peen/api/list-session-agent-run-events/) page with a `cursor` and return `nextCursor` instead, so a client that reconnects continues without a gap or a duplicate. The feed skips the sequences of the streamed `content_block_*` frames Peen deletes when a turn ends, and the child agent events and the feed skip the sequences of the streamed `agent.run.text.delta` and `agent.run.thinking.delta` events Peen deletes when a child agent run ends, so continue from `nextCursor` and never wait for a sequence that is missing.
 
 Errors use one envelope:
 

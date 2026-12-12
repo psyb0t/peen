@@ -103,6 +103,79 @@ func finishConversationTurn(
 	return protocol.TurnResult{Text: routedAnswer, Output: output}, nil
 }
 
+// finishConversationTurnEndingInStream ends a turn whose last stored rows are
+// streamed frames, which the end of the turn deletes.
+func finishConversationTurnEndingInStream(
+	ctx context.Context,
+	w *routedWorker,
+	request protocol.RunTurn,
+) (any, error) {
+	lease, err := acquireConversationTurn(ctx, w, request)
+	if err != nil {
+		return nil, err
+	}
+	//nolint:contextcheck // Lease release carries no context.
+	defer w.connection.Store().ReleaseTurn(lease)
+	err = w.connection.Store().FinalizeTurn(ctx, lease,
+		session.FinalizeTurnInput{
+			State: models.TurnStateCompleted,
+			Events: []session.EventInput{
+				{
+					RequestID:   request.RequestID,
+					EventType:   agent.EventTypeTurnCompleted,
+					PayloadJSON: `{"model":"provider/model","text":"answer"}`,
+				},
+				{
+					RequestID:   request.RequestID,
+					EventType:   "content_block_delta",
+					PayloadJSON: `{"index":0,"delta":{"type":"text_delta","text":"a"}}`,
+				},
+				{
+					RequestID:   request.RequestID,
+					EventType:   "content_block_stop",
+					PayloadJSON: `{"index":0}`,
+				},
+			},
+		})
+	if err != nil {
+		return nil, ctxerrors.Wrap(err, "finish fixture conversation")
+	}
+
+	return protocol.TurnResult{Text: routedAnswer}, nil
+}
+
+// The durable tail of a turn that ended in streamed frames has a gap between
+// its last stored row and the feed head. Reading it ends at the head instead
+// of failing for want of progress.
+func TestConversationDrainsAFeedThatEndsInDeletedFrames(t *testing.T) {
+	fixture := newRoutingFixture(t)
+	fixture.launcher.onTurn = finishConversationTurnEndingInStream
+	conversation, err := control.NewConversation(fixture.registry,
+		fixture.router, control.NewFeedPump(t.Context(), fixture.store))
+	require.NoError(t, err)
+
+	var observed []session.FeedItem
+	result, err := conversation.Run(t.Context(), control.ConversationRequest{
+		RequestID: uuid.New(),
+		Workspace: fixture.launcher.workspace,
+		Message:   agent.MessageRequest{Message: routedMessage},
+		OnEvent: func(item session.FeedItem) error {
+			observed = append(observed, item)
+
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, routedAnswer, result.Text)
+	require.Len(t, observed, 2)
+	assert.Equal(t, agent.EventTypeUserMessageCreated, observed[0].EventType)
+	assert.Equal(t, agent.EventTypeTurnCompleted, observed[1].EventType)
+
+	head, err := fixture.store.FeedHead(t.Context(), fixture.sessionID)
+	require.NoError(t, err)
+	assert.Greater(t, head, observed[1].Sequence)
+}
+
 func TestConversationRunsInTheWorkerAndDrainsTheDurableTail(t *testing.T) {
 	fixture := newRoutingFixture(t)
 	fixture.launcher.onTurn = finishConversationTurn
@@ -134,16 +207,20 @@ func TestConversationRunsInTheWorkerAndDrainsTheDurableTail(t *testing.T) {
 	}
 	second, err := conversation.Run(t.Context(), input)
 	require.NoError(t, err)
-	require.Len(t, observed, 3)
+	// The turn ended before the durable tail was read, so its streamed
+	// content_block_delta frame is deleted and the read crosses that gap.
+	require.Len(t, observed, 2)
 	assert.NotEqual(t, first.RequestID, second.RequestID)
 	for i, item := range observed {
 		assert.Equal(t, second.RequestID, item.RequestID)
 		assert.Equal(t, fixture.sessionID, item.SessionID)
+		assert.NotEqual(t, "content_block_delta", item.EventType)
 		if i > 0 {
 			assert.Greater(t, item.Sequence, observed[i-1].Sequence)
 		}
 	}
-	assert.Equal(t, "content_block_delta", observed[1].EventType)
+	assert.Equal(t, agent.EventTypeUserMessageCreated, observed[0].EventType)
+	assert.Equal(t, agent.EventTypeTurnCompleted, observed[1].EventType)
 	for _, request := range fixture.launcher.workers[0].turns {
 		assert.True(t, request.RequireNewTurn)
 	}

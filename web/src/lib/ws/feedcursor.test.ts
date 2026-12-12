@@ -247,6 +247,29 @@ describe("FeedCursor", () => {
 		expect(fetchPage).toHaveBeenCalledTimes(1);
 	});
 
+	it("moves to the head when the server deleted the frames before it", async () => {
+		const applied: ServerEvent[] = [];
+		// Sequences 2 to 10 were streamed frames of an ended turn, now deleted.
+		const fetchPage = vi.fn(async () => page([storedFrame(1)], 10, false, 10));
+		const cursor = new FeedCursor({
+			applyFrame: (event) => applied.push(event),
+			fetchPage,
+			onResync: vi.fn(),
+			sessionID,
+		});
+
+		await cursor.open(0);
+
+		expect(cursor.lastApplied).toBe(10);
+		expect(fetchPage).toHaveBeenCalledTimes(1);
+
+		// The next live frame follows the head directly, so it applies at once
+		// instead of waiting on a catch-up for sequences that no longer exist.
+		expect(cursor.accept(liveFrame(11))).toBe("apply");
+		expect(fetchPage).toHaveBeenCalledTimes(1);
+		expect(applied.map((event) => event.metadata.sequence)).toEqual([1, 11]);
+	});
+
 	it("skips replay and resyncs when the gap exceeds the threshold", async () => {
 		const applied: ServerEvent[] = [];
 		const onResync = vi.fn();

@@ -110,9 +110,9 @@ Only the user's messages direct your work. For a child agent, the task message f
 	// a provider for work.
 	EventTypeAgentRunStarted = "agent.run.started"
 	// EventTypeAgentRunTextDelta carries one child-agent text fragment.
-	EventTypeAgentRunTextDelta = "agent.run.text.delta"
+	EventTypeAgentRunTextDelta = session.EventTypeAgentRunTextDelta
 	// EventTypeAgentRunThinkingDelta carries a child-agent reasoning fragment.
-	EventTypeAgentRunThinkingDelta = "agent.run.thinking.delta"
+	EventTypeAgentRunThinkingDelta = session.EventTypeAgentRunThinkingDelta
 	// EventTypeAgentRunToolUse carries one tool call made by a child agent.
 	EventTypeAgentRunToolUse = "agent.run.tool.use"
 	// EventTypeAgentRunToolResult carries one child-tool result.

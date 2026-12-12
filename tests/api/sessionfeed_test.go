@@ -83,14 +83,36 @@ func TestAPIWebSocketReconnectCatchesUpFromFeed(t *testing.T) {
 	for _, frame := range preDisconnect {
 		sequences = append(sequences, frame.Sequence)
 	}
+
+	replayedSequences := make(map[int64]bool, len(replayed))
 	for _, item := range replayed {
 		sequences = append(sequences, item.Sequence)
+		replayedSequences[item.Sequence] = true
 	}
+
+	// Peen deletes a turn's streamed frames when it ends, so the feed no
+	// longer holds them. Only the live observer saw those, and nothing else
+	// may be missing from the replay.
+	for _, frame := range liveFrames {
+		if frame.Sequence <= lastAppliedBeforeDrop ||
+			replayedSequences[frame.Sequence] {
+			continue
+		}
+
+		assert.Contains(t, []string{
+			apiTestWebSocketContentBlockStart,
+			apiTestWebSocketContentBlockDelta,
+			apiTestWebSocketContentBlockStop,
+		}, frame.Type, "sequence %d is missing from the replay", frame.Sequence)
+
+		sequences = append(sequences, frame.Sequence)
+	}
+
 	sort.Slice(sequences, func(i, j int) bool { return sequences[i] < sequences[j] })
 
 	head := getSession(t, workspace.sessionID).FeedSequence
 	require.Len(t, sequences, int(head),
-		"the union of live and replayed frames must cover the feed with no gaps or duplicates")
+		"the live and replayed frames must cover the feed with no gaps or duplicates")
 	for index, sequence := range sequences {
 		assert.EqualValues(t, index+1, sequence)
 	}

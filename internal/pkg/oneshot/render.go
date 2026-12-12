@@ -144,6 +144,9 @@ type textRenderer struct {
 	stderr            io.Writer
 	isStdoutAtLineEnd bool
 	isStderrAtLineEnd bool
+
+	// hasStreamedReply is set once a reply text delta was written.
+	hasStreamedReply bool
 }
 
 //nolint:cyclop // Each supported wire frame has its own rendering branch.
@@ -168,7 +171,7 @@ func (r *textRenderer) render(frame controlclient.TurnFrame) error {
 	case agent.EventTypeTurnFailed:
 		return r.renderTurnFailed(frame.Data)
 	case agent.EventTypeTurnCompleted:
-		return r.renderOutputError(frame.Data)
+		return r.renderCompleted(frame.Data)
 	case agent.EventTypeTurnCancelled:
 		return r.line("turn cancelled")
 	case frameTypeMessageFailed:
@@ -178,17 +181,25 @@ func (r *textRenderer) render(frame controlclient.TurnFrame) error {
 	return nil
 }
 
-func (r *textRenderer) renderOutputError(data json.RawMessage) error {
+// renderCompleted finishes a completed turn. A turn's streamed frames are
+// deleted once it ends, so a run that attached after the turn ended, or that
+// reconnected across its end, never saw the reply stream. The final text the
+// turn carries stands in for it then.
+func (r *textRenderer) renderCompleted(data json.RawMessage) error {
 	var result wsapi.TurnCompletedData
 	if err := json.Unmarshal(data, &result); err != nil {
 		return ctxerrors.Wrap(err, "decode final output status")
 	}
 
-	if result.OutputError == nil {
+	if result.OutputError != nil {
+		return r.line("output failed: " + *result.OutputError)
+	}
+
+	if r.hasStreamedReply || len(result.Output) > 0 {
 		return nil
 	}
 
-	return r.line("output failed: " + *result.OutputError)
+	return r.writeStdout(result.Text)
 }
 
 func (r *textRenderer) finish() error {
@@ -215,6 +226,8 @@ func (r *textRenderer) renderDelta(data json.RawMessage) error {
 
 	switch delta.Delta.Type {
 	case deltaTypeText:
+		r.hasStreamedReply = true
+
 		return r.writeStdout(delta.Delta.Text)
 	case deltaTypeThinking:
 		return r.writeStderr(delta.Delta.Text)

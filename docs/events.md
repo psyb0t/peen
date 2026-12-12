@@ -57,6 +57,8 @@ Peen records a `turn.failed` or `turn.cancelled` event in the same transaction t
 - `message` is the turn's opening user message, and `undeliveredMessages` holds up to 10 messages sent to the turn that never reached the model. Each is cut to 1000 bytes.
 - `toolCalls` lists the latest 20 tool calls the turn made, each with its `name`, its `arguments` cut to 300 bytes, and its `outcome`: `succeeded`, `failed`, or `noResult` when the call never returned a result and its effect is unknown. `toolCallsOmitted` counts the earlier calls left out.
 
+Peen keeps a turn's streamed model frames (`content_block_start`, `content_block_delta`, and `content_block_stop`) only while the turn runs, so a client that connects mid-turn can replay the reply so far. When the turn ends, completed, failed, or stopped, Peen deletes those stored frames, because the turn's messages hold the finished reply. Every other stored event of the turn stays, and the feed skips the sequences of the deleted frames. A child agent run does the same with its `agent.run.text.delta` and `agent.run.thinking.delta` events when it ends as completed, failed, or cancelled, because its `agent.run.assistant.message` events hold the finished reply. See [the WebSocket API](websocket-api.md).
+
 Both queue and never wake the session, so a failing turn cannot start another one. A handler file can still make them wake it, and the wake cap applies as usual. Every queued or running child agent also gets a copy of each `turn.*` and `agent.failed` event. See [errors reach every agent](agents.md#errors-reach-every-agent).
 
 Event types are lowercase dotted names of 1 to 8 parts, up to 128 characters. Each part starts with a letter and holds only lowercase letters and digits, for example `ci.build.failed`.

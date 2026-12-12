@@ -181,6 +181,8 @@ func (s *Store) endRunningTurn(
 		return false, nil
 	}
 
+	recordEndedTurn(ctx, turn.SessionID, turn.ID)
+
 	if closesOpenToolCalls(end) {
 		if err := s.closeOpenToolCalls(ctx, tx, turn); err != nil {
 			return false, ctxerrors.Wrap(err, "close stopped tool calls")

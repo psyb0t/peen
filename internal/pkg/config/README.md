@@ -74,6 +74,7 @@ A retired variable (`PEEN_COMPACTION_TIMEOUT`, `PEEN_TOOL_COMMAND_TIMEOUT`, `PEE
 - `Config.MCPEnvNames`: `PEEN_MCP_ENV` as a list without duplicates.
 - `MCPServerPolicy`, `Config.MCPServerPolicy`: the normalized allowed hosts and origins for `/mcp/v1`. `checkRoute` builds a throwaway MCP route so that startup accepts only values the route accepts.
 - `TelegramPolicy`, `Config.TelegramPolicy`: the allowed chat and user IDs. With `PEEN_TELEGRAM` off it returns an empty policy and no error.
+- `Config.ExecutionRetention`, `Config.RetentionInterval`, `Config.VacuumOnStart`: the retention settings `PEEN_EXECUTION_RETENTION` (default `720h`, `0` keeps everything, negative refused), `PEEN_RETENTION_INTERVAL` (default `1h`, must be positive), and `PEEN_VACUUM_ON_START`. `Validate` checks them and `ValidateWorker` does not. They are controller-only and listed in `workerEnvironmentReserved`.
 - `Config.WorkspaceRoots`, `Config.MetricsObservationRetention`, `Config.ResumesAfterCrash`, `PathsOverlap`, `ValidateStateDirectories`: small helpers other packages call.
 - `ErrInvalidConfig`, `ErrInvalidUpstream`, `ErrControlSpaceRefused`: the sentinel errors every refusal wraps.
 

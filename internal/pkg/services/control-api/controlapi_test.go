@@ -104,6 +104,7 @@ func newAPIFixture(t *testing.T) apiFixture {
 		HTTPListenAddress:      reserveLoopbackAddress(t),
 		MetricsListenAddress:   reserveLoopbackAddress(t),
 		APIToken:               apiTestToken,
+		RetentionInterval:      time.Hour,
 	}
 	config = config.WithDockerEnvironment("", filepath.Join(root, "no-docker.sock"))
 

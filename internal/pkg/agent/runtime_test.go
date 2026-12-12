@@ -156,7 +156,22 @@ func TestRuntimeRunPersistsTranscriptEventsAndSnapshots(t *testing.T) {
 		Order(query.Event.Sequence.Asc()).
 		Find()
 	require.NoError(t, err)
-	assert.Equal(t, eventTypes(events), persistedEventTypes(persistedEvents))
+	// The streamed blocks reached the live sink above. Ending the turn deletes
+	// them from storage, so the stored events are the live ones without them.
+	keptTypes := make([]string, 0, len(events))
+
+	for _, eventType := range eventTypes(events) {
+		switch eventType {
+		case essessey.EventTypeContentBlockStart,
+			essessey.EventTypeContentBlockDelta,
+			essessey.EventTypeContentBlockStop:
+			continue
+		}
+
+		keptTypes = append(keptTypes, eventType)
+	}
+
+	assert.Equal(t, keptTypes, persistedEventTypes(persistedEvents))
 }
 
 func TestRuntimeContinuesAfterIgnoringInvalidOptionalHarnessSource(t *testing.T) {

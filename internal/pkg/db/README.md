@@ -18,6 +18,7 @@ Callers:
 
 - `internal/pkg/agent/assemble.go` calls `Open` and `OpenWorkflowStorage`, then sets `Handle.Workflows`. This is the only place the session and workflow databases are opened at runtime.
 - `internal/pkg/services/control-core/controlcore.go` calls `DatabaseFiles` and `OpenMetricsStorage`. A failed metrics open is logged and the controller continues.
+- `internal/pkg/retention` reads and prunes through a `*Handle` and its `WorkflowStorage`: `GormDB`, `ReadDB`, `SQLDB`, and `ContentBlobs()` for the blob sweep, and it converts and vacuums the files `SQLDB` returns. `control-core` calls `retention.ConvertOnStart` on the three files when `PEEN_VACUUM_ON_START` is set.
 - `internal/pkg/session` takes a `*Handle`, builds `repositories.Use(handle.GormDB)`, uses `handle.ContentBlobs()`, and calls `ResolveWorkflowExecution`.
 - `internal/pkg/agent/workflowclient.go` calls `ResolveWorkflowExecution` and reads `WorkflowContinuationLimit`.
 - `internal/pkg/worker/protocol/workflowcontroller.go` and `pkg/peen/workflows.go` call `WorkflowStorage.WorkerBackend`.
@@ -58,7 +59,7 @@ The writer pool has exactly one connection, so writes are serialized in the proc
 
 `ContentBlobStore` (from `Handle.ContentBlobs`) implements `contentblob.Store` on the `content_blobs` table. `PutContentBlobs` validates each blob with `contentblob.ValidBlob`, accepts at most 4096 per call, and inserts with `ON CONFLICT DO NOTHING`. `GetContentBlobs` looks hashes up in chunks of 1000.
 
-`contentExpander.expand` runs after `gorm:query`. When the destination is a `*models.Execution`, `*models.ExecutionActivity`, `*models.ModelCall`, or a pointer to a slice of those (values or pointers), it replaces each compacted JSON column with the expanded document. It fetches blobs through a new gorm session on the same pool, so inside a transaction it reads through that transaction. Two caches live as long as the handle. One holds blobs, and the other holds whole expanded documents keyed by their compacted text. The write side, `compactColumn`, is in `internal/pkg/session`.
+`contentExpander.expand` runs after `gorm:query`. When the destination is a `*models.Execution`, `*models.ExecutionActivity`, `*models.ExecutionEvent`, `*models.ModelCall`, `*models.ModelRun`, or a pointer to a slice of those (values or pointers), it replaces each compacted JSON column with the expanded document. It fetches blobs through a new gorm session on the same pool, so inside a transaction it reads through that transaction. Two caches live as long as the handle. One holds blobs, and the other holds whole expanded documents keyed by their compacted text. The write side, `compactColumn`, is in `internal/pkg/session`. Blobs no row names any more are deleted by the sweep in `internal/pkg/retention`, and old rows are rewritten there with the current compactor, so a database shrinks after an execution is pruned. A new file is created with `auto_vacuum = INCREMENTAL` so that the runner's `incremental_vacuum` can return the freed pages.
 
 ### Metrics callbacks
 

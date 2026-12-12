@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	growingWorkflowRounds      = 40
+	growingWorkflowRounds      = 80
 	growingWorkflowMessageSize = 2048
 
 	// testHistoryPageBytes stands in for the frame limit, so a small history

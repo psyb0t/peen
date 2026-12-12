@@ -46,7 +46,7 @@ func TestStoreAgentRunReplaySurvivesRestartAndPagesEveryRow(t *testing.T) {
 			session.ID,
 			runs[0].ID,
 			AgentRunEventInput{
-				EventType:   "agent.run.text.delta",
+				EventType:   "agent.run.tool.use",
 				PayloadJSON: fmt.Sprintf(`{"text":"delta-%d"}`, index),
 			},
 		)

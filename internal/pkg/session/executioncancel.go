@@ -192,6 +192,8 @@ func (s *Store) cancelExecutionAgentRun(
 	run.FailureDetail = ""
 	run.CancelRequested, run.EndedAt = true, &now
 
+	recordEndedAgentRun(ctx, run)
+
 	if err := s.closeChildToolCalls(ctx, tx, run); err != nil {
 		return ctxerrors.Wrap(err, "close stopped child tool calls")
 	}

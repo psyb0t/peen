@@ -24,6 +24,7 @@ import (
 	"github.com/psyb0t/peen/internal/pkg/metrics"
 	"github.com/psyb0t/peen/internal/pkg/metricsstore"
 	"github.com/psyb0t/peen/internal/pkg/nondumpable"
+	"github.com/psyb0t/peen/internal/pkg/retention"
 	"github.com/psyb0t/peen/internal/pkg/session"
 	"github.com/psyb0t/peen/internal/pkg/worker"
 	"github.com/psyb0t/peen/internal/pkg/worker/controlspace"
@@ -60,6 +61,10 @@ type ControlCore struct {
 	// crashResume closes when the crash-resume goroutine has ended. It is nil
 	// until openCore has started it.
 	crashResume <-chan struct{}
+
+	// retentionRunner prunes and compacts the state files. It is nil until
+	// openCore has started it, and closeCore stops it before SQLite closes.
+	retentionRunner *retention.Runner
 
 	readyOnce sync.Once
 	ready     chan struct{}
@@ -245,7 +250,7 @@ func (s *ControlCore) discoverModels(
 
 // openCore builds every durable dependency the controller serves from.
 //
-//nolint:funlen // One construction step per dependency, in dependency order.
+//nolint:funlen,cyclop // One construction step per dependency, in order.
 func (s *ControlCore) openCore(
 	ctx context.Context,
 	config peenconfig.Config,
@@ -282,6 +287,11 @@ func (s *ControlCore) openCore(
 	})
 	if err != nil {
 		return nil, ctxerrors.Wrap(err, "assemble agent runtime")
+	}
+
+	// Before any service accepts traffic, because the rebuild blocks writes.
+	if err := convertOnStart(ctx, config, assembled.Handle); err != nil {
+		return nil, errors.Join(err, closeState(ctx, assembled.Handle))
 	}
 
 	// The pump is created here, over this service's own context, so its
@@ -358,6 +368,12 @@ func (s *ControlCore) openCore(
 
 	watchQueuedMessages(ctx, metricRegistry, assembled.Store)
 	warnAboutSystemAgent(ctx, config)
+
+	s.retentionRunner, err = startRetention(
+		ctx, config, assembled, metricRegistry)
+	if err != nil {
+		return nil, errors.Join(err, closeState(ctx, assembled.Handle))
+	}
 
 	return &control.Core{
 		Config:       config,
@@ -494,6 +510,9 @@ func (s *ControlCore) closeCore(ctx context.Context, core *control.Core) error {
 	}
 
 	s.dependencies.handoff.Clear()
+
+	// No pass may touch SQLite after the closes below.
+	s.stopRetention()
 
 	if core.Cron != nil {
 		core.Cron.Close()

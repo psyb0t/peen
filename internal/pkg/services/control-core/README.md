@@ -33,14 +33,17 @@ In dependency order:
 1. A metrics registry.
 2. `discoverModels`: the model registry from the configured upstreams, and the context budget resolved against the default model. The resolved values replace the ones in the configuration.
 3. The agent spaces from configuration, and the harness options.
-4. `agent.Assemble`: the SQLite handle, the session store, and the agent runtime.
+4. `agent.Assemble`: the SQLite handle, the session store, and the agent runtime. Right after it, `convertOnStart` converts `peen.db`, `workflows.db` and `metrics.db` to incremental auto vacuum with one full `VACUUM` each when `PEEN_VACUUM_ON_START` is set, before any service accepts traffic. A failed `VACUUM` fails startup, and `openCore` closes SQLite.
 5. The feed pump, created over the service context, and registered as the store's feed signal. The store signals it after every write that allocates feed sequences.
 6. `newWorkerSupervisor`. A control launcher is always registered. A Docker launcher is registered only when the controller reaches a Docker daemon (`registerDockerLauncher`), and a failure to build it then fails startup, because with a daemon reachable only Docker agent spaces are offered.
 7. `newSessionRegistry`: the workspace policy with the state directory, the worker socket root, the audit log directory, and the config directory protected, then the session registry.
 8. The turn router over the registry, the supervisor, and the feed pump.
 9. `startCrashResume`, which starts a goroutine when `PEEN_CRASH_RECOVERY` resumes work and returns a channel that closes when it ends. It starts a worker for every session with unfinished executions, and each worker restores its own work.
 10. The runtime's wake runner, which sends a turn that an event wakes to the session's worker through the turn router.
-11. `watchQueuedMessages` and `openMetricsStore`. A `metrics.db` that cannot be opened is a warning, not a failure.
+11. `watchQueuedMessages` and `warnAboutSystemAgent`.
+12. `startRetention`, the last step before the core is returned, so no later failure leaves it running. It starts the `internal/pkg/retention` runner over the service context with `PEEN_EXECUTION_RETENTION` and `PEEN_RETENTION_INTERVAL`. The runner does its first pass after 10 minutes, or one interval when that is shorter, and then every interval.
+
+`openMetricsStore` runs while the core is built, and a `metrics.db` that cannot be opened is a warning, not a failure.
 
 If a step after `agent.Assemble` fails, `openCore` closes the SQLite handle before it returns.
 
@@ -58,7 +61,7 @@ Both run before the core is published, so a bad `cron.yaml` or Telegram setting 
 
 ### Shutdown
 
-When the context ends, `Run` returns and the deferred `closeCore` runs: it clears the handoff, closes the cron scheduler and the Telegram controller, then stops session jobs, stops session workers, closes the metrics store, and closes SQLite, in that order, joining the errors. The stop calls use a context without cancellation, because the service context is already cancelled. The state lock is released last.
+When the context ends, `Run` returns and the deferred `closeCore` runs: it clears the handoff, stops the retention runner and waits for a running pass to end, closes the cron scheduler and the Telegram controller, then stops session jobs, stops session workers, closes the metrics store, and closes SQLite, in that order, joining the errors. The stop calls use a context without cancellation, because the service context is already cancelled. The state lock is released last.
 
 `Stop` only logs.
 
@@ -89,6 +92,7 @@ When the context ends, `Run` returns and the deferred `closeCore` runs: it clear
 | `cron.go` | The cron scheduler wiring and job validation. |
 | `telegram.go` | The Telegram bot wiring. |
 | `resumecrashed.go` | Crash resume. |
+| `retention.go` | Starting and stopping the retention runner, and the startup conversion of the state files. |
 | `controlcore_test.go` | Runs the real service with a scripted model driver: the published core, no session rows at start, workspace roots, protected directories, startup failures (audit directory, non-dumpable, no runnable agent space, control beside a Docker socket), agent space defaults with and without a Docker socket, disabled core skills, the handoff cleared on shutdown, and worker image resolution. |
 | `cron_test.go`, `telegram_test.go`, `resumecrashed_test.go` | A malformed `cron.yaml` ignored with cron off, invalid jobs refused before publication, Telegram built only when on, an unauthorized cron recipient refused, and crash resume with fakes. |
 

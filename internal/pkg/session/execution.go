@@ -292,21 +292,28 @@ func (s *Store) appendExecutionEvent(
 
 	sequence := execution.EventCount + 1
 
+	// A completion event carries the whole final context, so its long values
+	// go to content_blobs. Readers get the payload back whole.
+	stored, err := compactColumn(ctx, query, string(payload))
+	if err != nil {
+		return ctxerrors.Wrap(err, "compact execution event payload")
+	}
+
 	event := &models.ExecutionEvent{
 		ID: s.newID(), SessionID: execution.SessionID,
 		ExecutionID: execution.ID,
 		Sequence:    sequence, EventType: string(kind),
-		PayloadJSON: string(payload),
+		PayloadJSON: stored,
 		CreatedAt:   s.now(),
 	}
-	if err := query.ExecutionEvent.WithContext(ctx).Create(event); err != nil {
+	if err = query.ExecutionEvent.WithContext(ctx).Create(event); err != nil {
 		return ctxerrors.Wrap(err, "append execution event")
 	}
 
 	repository := query.Execution
 
 	updatedAt := s.now()
-	if _, err := repository.WithContext(ctx).Where(
+	if _, err = repository.WithContext(ctx).Where(
 		repository.SessionID.Eq(execution.SessionID),
 		repository.ID.Eq(execution.ID),
 	).UpdateColumnSimple(
